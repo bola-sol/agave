@@ -176,6 +176,8 @@ agave-cpu-utils = { path = "cpu-utils", version = "=4.4.2", features = ["agave-u
 agave-dashboard = { path = "dashboard", version = "=4.4.2", features = ["agave-unstable-api"] }
 agave-feature-set = { path = "feature-set", version = "=4.4.2", features = ["agave-unstable-api"] }
 agave-fs = { path = "fs", version = "=4.4.2", features = ["agave-unstable-api"] }
+agave-event-system = "0.3.1"
+agave-event-system-derive = "0.3.0"
 agave-geyser-plugin-interface = "=5.0.0"
 agave-io-uring = { path = "io-uring", version = "=4.4.2", features = ["agave-unstable-api"] }
 agave-jemalloc = { path = "jemalloc", version = "=4.4.2", features = ["agave-unstable-api"] }
