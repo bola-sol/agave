@@ -59,8 +59,8 @@ static DEFLATES: Semaphore = Semaphore::const_new(1);
 /// Four hosted-model calls at a time across every connection; each waits seconds on the provider.
 static ASKS: Semaphore = Semaphore::const_new(4);
 
-/// A question and three earlier ones with how they were read fit well inside this.
-const MAX_ASK_BODY: usize = 4096;
+/// A question and three earlier ones with how they were read, in three-byte characters.
+const MAX_ASK_BODY: usize = 8192;
 
 /// A millisecond or two of deflate; a shorter message is deflated as it is sent.
 const DEFLATE_AHEAD_FROM: usize = 64 * 1024;
@@ -212,7 +212,7 @@ async fn handle(
         socket.read_exact(&mut consumed).await?;
         if head.starts_with("POST ") && request_path(&head) == ASK_PATH {
             let peer = socket.peer_addr()?.ip();
-            return serve_ask(socket, &head, peer, handles.ask)
+            return serve_ask(socket, &head, &consumed, peer, handles.ask)
                 .await
                 .map_err(ConnectionError::from);
         }
@@ -381,10 +381,11 @@ async fn serve_http(mut socket: TcpStream, head: &str) -> io::Result<()> {
 async fn serve_ask(
     mut socket: TcpStream,
     head: &str,
+    consumed: &[u8],
     peer: IpAddr,
     ask: Option<Arc<Ask>>,
 ) -> io::Result<()> {
-    let (status, body) = ask_reply(&mut socket, head, peer, ask).await?;
+    let (status, body) = ask_reply(&mut socket, head, consumed, peer, ask).await?;
     let body = body.to_string();
     let response = response_head(status, "application/json", body.len(), false, "");
     write_and_close(&mut socket, response.as_bytes(), body.as_bytes()).await
@@ -393,9 +394,31 @@ async fn serve_ask(
 async fn ask_reply(
     socket: &mut TcpStream,
     head: &str,
+    consumed: &[u8],
     peer: IpAddr,
     ask: Option<Arc<Ask>>,
 ) -> io::Result<ask::Reply> {
+    let Some(length) = header(head, "content-length").and_then(|value| value.parse::<usize>().ok())
+    else {
+        return Ok(ask::refusal(400, "bad_request"));
+    };
+    if length > MAX_ASK_BODY {
+        return Ok(ask::refusal(413, "too_large"));
+    }
+    // The peek holds the head and whatever of the body came with it, as bytes.
+    let Some(at) = consumed.windows(4).position(|four| four == b"\r\n\r\n") else {
+        return Ok(ask::refusal(400, "bad_request"));
+    };
+    let start = consumed.get(at.saturating_add(4)..).unwrap_or_default();
+    if start.len() > length {
+        return Ok(ask::refusal(400, "bad_request"));
+    }
+    // Read whole before any refusal, so the reply is not cut short by a reset.
+    let mut body = start.to_vec();
+    body.resize(length, 0);
+    timeout(REQUEST_TIMEOUT, socket.read_exact(&mut body[start.len()..]))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ask body"))??;
     let Some(ask) = ask else {
         return Ok(ask::refusal(404, "off"));
     };
@@ -408,36 +431,29 @@ async fn ask_reply(
             .next()
             .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
     });
-    // The head was read whole with whatever of the body came with it.
-    let Some((_, start)) = head.split_once("\r\n\r\n") else {
-        return Ok(ask::refusal(400, "bad_request"));
-    };
-    let Some(length) = header(head, "content-length").and_then(|value| value.parse::<usize>().ok())
-    else {
-        return Ok(ask::refusal(400, "bad_request"));
-    };
     if !json {
         return Ok(ask::refusal(400, "bad_request"));
     }
-    if length > MAX_ASK_BODY {
-        return Ok(ask::refusal(413, "too_large"));
-    }
-    if start.len() > length {
-        return Ok(ask::refusal(400, "bad_request"));
-    }
+    // Taken after the body, so a post that never sends one holds no call.
     let Ok(_permit) = ASKS.try_acquire() else {
         return Ok(ask::refusal(503, "busy"));
     };
-    let mut body = start.as_bytes().to_vec();
-    body.resize(length, 0);
-    timeout(REQUEST_TIMEOUT, socket.read_exact(&mut body[start.len()..]))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ask body"))??;
     let client = client_of(
         peer,
-        ask.client_header().and_then(|name| header(head, name)),
+        ask.client_header().and_then(|name| last_header(head, name)),
     );
     Ok(ask.answer(client, &body, timestamp()).await)
+}
+
+/// The last line of a header sent more than once: the one a proxy in front added.
+fn last_header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+        .last()
+        .map(|(_, value)| value.trim())
 }
 
 /// Embedded assets are written from the binary, not copied.
@@ -2158,7 +2174,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ask_refuses_a_large_body_unread() {
-        let post = "POST /ask HTTP/1.1\r\nHost: dash.example\r\nOrigin: https://dash.example\r\nContent-Type: application/json\r\nContent-Length: 5000\r\n\r\n";
+        let post = "POST /ask HTTP/1.1\r\nHost: dash.example\r\nOrigin: https://dash.example\r\nContent-Type: application/json\r\nContent-Length: 9000\r\n\r\n";
         let reply = ask_request(post.as_bytes(), true, None).await;
         assert!(
             reply.starts_with("HTTP/1.1 413 Payload Too Large"),
@@ -2185,6 +2201,47 @@ mod tests {
         let post = ask_post(SAME_ORIGIN, "application/json", r#"{"asked":"fees"}"#);
         let reply = ask_request(post.as_bytes(), true, None).await;
         assert!(reply.starts_with("HTTP/1.1 400 Bad Request"), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn test_ask_reads_a_character_split_between_the_head_and_the_rest() {
+        let body = r#"{"question":"手数料はいくら"}"#.as_bytes();
+        let split = body
+            .iter()
+            .position(|&byte| byte >= 0x80)
+            .unwrap()
+            .saturating_add(1);
+        let head = ask_post(SAME_ORIGIN, "application/json", "");
+        let head = head.replace(
+            "Content-Length: 0",
+            &format!("Content-Length: {}", body.len()),
+        );
+        let mut first = head.into_bytes();
+        first.extend_from_slice(&body[..split]);
+        let reply = ask_request(&first, true, Some(&body[split..])).await;
+        // Read whole and passed on: the model's closed port answers busy.
+        assert!(reply.ends_with(r#"{"error":"busy"}"#), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn test_a_refused_ask_with_a_body_still_gets_its_whole_reply() {
+        let body = format!(r#"{{"question":"{}"}}"#, "a".repeat(3000));
+        let post = ask_post("Origin: https://evil.example\r\n", "application/json", "");
+        let post = post.replace(
+            "Content-Length: 0",
+            &format!("Content-Length: {}", body.len()),
+        );
+        let reply = ask_request(post.as_bytes(), true, Some(body.as_bytes())).await;
+        assert!(reply.starts_with("HTTP/1.1 403 Forbidden"), "{reply}");
+        assert!(reply.ends_with(r#"{"error":"origin"}"#), "{reply}");
+    }
+
+    #[test]
+    fn test_the_viewer_header_is_its_last_line() {
+        let head =
+            "POST /ask HTTP/1.1\r\nX-Client: 1.1.1.1\r\nHost: d\r\nx-client: 2.2.2.2\r\n\r\n";
+        assert_eq!(last_header(head, "X-Client"), Some("2.2.2.2"));
+        assert_eq!(last_header(head, "Absent"), None);
     }
 
     #[test]

@@ -12362,6 +12362,22 @@ body {
     margin-left: 0;
   }
 
+  /* The toggles wrap under the request there, below the close button, so only the request keeps clear. */
+  .ask-item .ask-head {
+    padding-right: 0;
+  }
+
+  .ask-item .ask-head .ask-asked {
+    padding-right: 32px;
+  }
+}
+
+/* A request's own window makes four buttons, which need the narrower padding at 320px. */
+@media (max-width: 400px) {
+  .ask-windows button {
+    padding: 3px 8px;
+  }
+
   /* Two rows of figures there. */
   .ask-waiting {
     min-height: 297px;

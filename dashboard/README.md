@@ -89,8 +89,10 @@ dashboard.example.com {
 }
 ```
 
-and `--ask-client-header X-Dashboard-Client`. The header is read only from a
-loopback peer, and IPv6 viewers are counted by their /64.
+and `--ask-client-header X-Dashboard-Client`. The proxy must set the header,
+not add to one the viewer sent: the dashboard reads it only from a loopback
+peer, takes its last line and the last address in a list, and counts IPv6
+viewers by their /64.
 
 ### What the server does on its own
 
@@ -109,7 +111,7 @@ loopback peer, and IPv6 viewers are counted by their /64.
 - **Bounds the work a caller can cause**: 8 KB request heads, 4 KB client
   messages, a 10s header timeout and a 15s write timeout.
 - **Takes Ask questions only from its own page**: `POST /ask` needs a
-  same-origin `Origin` and a JSON body of at most 4 KB, runs four at a time,
+  same-origin `Origin` and a JSON body of at most 8 KB, runs four at a time,
   and answers 404 without `--ask-key-file`.
 
 ### What it does not do
@@ -135,7 +137,7 @@ loopback peer, and IPv6 viewers are counted by their /64.
   or in gossip.
 - The Ask page hands what a viewer types to the language model built into
   their own browser, and shows only where the browser has one, unless the
-  dashboard was given a key for a hosted model (below). Without that key
+  dashboard was given a key for a hosted model (above). Without that key
   neither the text nor the model's answer is sent to the dashboard or anywhere
   else; the page then asks the dashboard for slot history, as the schedule does, and for
   the host's readings, six hours at a time: CPU, load, memory, network, disk
@@ -307,8 +309,9 @@ only the leaders near the tip, `handoff.bin` for the settled leaders whose media
 delay falls in a range, from the figures each ten-second handoff summary keeps,
 `cluster.charts` for the Cluster page, gathered on the first ask and then
 every fifteen seconds only while it is being asked for, `rewind.range` for the
-recorded segments, and `rewind.read` for one recorded block, decoded off the
-async threads and two at a time.
+recorded segments, `rewind.read` for one recorded block, decoded off the
+async threads and two at a time, and `ask.status` for whether a hosted model
+answers the Ask page, and which.
 
 A client that offers the `deflate` websocket subprotocol is sent every message
 of 512 bytes or more as a binary frame holding the zlib-deflated JSON, which the
