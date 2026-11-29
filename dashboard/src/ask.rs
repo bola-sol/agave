@@ -176,7 +176,7 @@ pub fn client_of(peer: IpAddr, forwarded: Option<&str>) -> IpAddr {
     let named = forwarded
         .filter(|_| peer.is_loopback())
         .and_then(|value| value.rsplit(',').next())
-        .and_then(|first| first.trim().parse::<IpAddr>().ok());
+        .and_then(|last| last.trim().parse::<IpAddr>().ok());
     client_key(named.unwrap_or(peer))
 }
 
