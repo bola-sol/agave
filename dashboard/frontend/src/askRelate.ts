@@ -2,7 +2,18 @@
  *  is one of them, and the figures the page works out from those pairs. It says how closely they
  *  move together, never that one causes the other. */
 
-import { amount, bucket, figure, type Bins, type HostRange, type HostSeries, type Series, type SlotSeries } from "./ask";
+import {
+  amount,
+  bucket,
+  figure,
+  inSentence,
+  wholeSpans,
+  type Bins,
+  type HostRange,
+  type HostSeries,
+  type Series,
+  type SlotSeries,
+} from "./ask";
 import type { Figure } from "./askFigures";
 import type { OwnReading } from "./askOwn";
 import type { WireRow } from "./slotHistory";
@@ -39,7 +50,8 @@ export function blockPairs(
   return pairs;
 }
 
-/** One pair per host step: a per-slot series is first put in the host's own steps. */
+/** One pair per host step. A per-slot series is first put in the host's own steps, a rate's
+ *  part-filled spans left out as its chart leaves them. */
 export function stepPairs(
   rows: readonly (readonly [number, WireRow, number?])[] | null,
   range: HostRange,
@@ -52,7 +64,9 @@ export function stepPairs(
   const binsOf = (series: Series): (number | null)[] | null => {
     if (series.source === "host") return hostBins(range, series)?.values ?? null;
     if (!rows) return null;
-    return bucket(rows, series, range.from, range.to, steps)?.values ?? null;
+    const bins = bucket(rows, series, range.from, range.to, steps);
+    if (!bins) return null;
+    return series.rate ? wholeSpans(bins) : bins.values;
   };
   const across = binsOf(x);
   const up = binsOf(y);
@@ -73,6 +87,47 @@ export function ownPairs(x: readonly OwnReading[], y: readonly OwnReading[]): Pa
     const up = ups.get(reading.slot);
     return up === undefined ? [] : [{ x: reading.value, y: up }];
   });
+}
+
+/** One axis: where it starts and ends. */
+export interface Axis {
+  low: number;
+  top: number;
+}
+
+/** The far edge leaves out the farthest one in a hundred when that is well past the rest. */
+function edge(sorted: readonly number[]): number {
+  const max = sorted[sorted.length - 1];
+  const high = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))];
+  return max > high * 1.5 && high > 0 ? high : max;
+}
+
+/** A round step for an axis spanning `spread`. */
+function roundStep(spread: number): number {
+  if (!(spread > 0)) return 1;
+  const power = 10 ** Math.floor(Math.log10(spread));
+  return ([1, 2, 2.5, 5, 10].find((mult) => mult * power >= spread) ?? 10) * power;
+}
+
+/** An axis over the values: from nought, or from a round figure below the lowest where every value
+ *  sits in the top quarter, to a round figure at or over the far edge. */
+export function axisOf(values: readonly number[]): Axis {
+  if (values.length === 0) return { low: 0, top: 1 };
+  const sorted = [...values].sort((a, b) => a - b);
+  const far = edge(sorted);
+  const least = Math.max(0, sorted[0]);
+  if (least > far * 0.75 && far > least) {
+    const unit = 10 ** Math.floor(Math.log10(far - least));
+    const low = Math.floor(least / unit) * unit;
+    return { low, top: low + roundStep(far - low) };
+  }
+  return { low: 0, top: far > 0 ? roundStep(far) : 1 };
+}
+
+/** The pairs inside both axes, which the figures use, and how many fall outside. */
+export function within(pairs: readonly Pair[], x: Axis, y: Axis): { kept: Pair[]; outside: number } {
+  const kept = pairs.filter((pair) => pair.x >= x.low && pair.x <= x.top && pair.y >= y.low && pair.y <= y.top);
+  return { kept, outside: pairs.length - kept.length };
 }
 
 export interface Band {
@@ -138,10 +193,11 @@ export function relation(pairs: readonly Pair[]): Relation {
   return { count, r, slope, intercept: slope === null ? null : meanY - slope * meanX, bands };
 }
 
-/** How closely two series move together, in words. */
-export function strength(r: number): string {
+/** How closely two series move together, in words. An r that chance alone could give over this
+ *  many pairs, about two over the root of the count, is no clear link. */
+export function strength(r: number, count: number): string {
   const size = Math.abs(r);
-  if (size < 0.1) return "no clear link";
+  if (size < 0.1 || size < 2 / Math.sqrt(count)) return "no clear link";
   const kind = size < 0.3 ? "a weak" : size < 0.6 ? "a moderate" : "a strong";
   return `${kind} ${r > 0 ? "link" : "inverse link"}`;
 }
@@ -155,59 +211,86 @@ export function trendStep(spread: number): number {
   return ([1, 2, 5, 10].find((mult) => mult * power >= quarter) ?? 10) * power;
 }
 
+/** Units a step reads well in: "per 500 ms", but "per 500 transactions" rather than "per second". */
+const MEASURES = new Set(["ms", "SOL", "million CU", "percent", "GiB"]);
+
+/** A small step keeps two significant digits, so 0.0002 SOL is not shown as nought. */
+const stepText = (step: number): string =>
+  step < 1 ? step.toLocaleString("en-US", { maximumSignificantDigits: 2 }) : figure(step);
+
 const withUnit = (value: number, unit: string): string => `${amount(value, unit)}${unit ? ` ${unit}` : ""}`;
 
-/** Lower case for a label inside a sentence, but for a leading acronym. */
-const inSentence = (label: string): string =>
-  /^[A-Z][a-z]/.test(label) ? label.charAt(0).toLowerCase() + label.slice(1) : label;
+/** What the figure is over: its names for the two series and what a pair is. */
+export interface RelateContext {
+  window: string;
+  by: PairedBy;
+  /** The series as their figures name them, where they differ from the labels, as for our blocks. */
+  names?: { x: string; y: string };
+  ours?: boolean;
+  /** Pairs past the axes, which the figures leave out. */
+  outside: number;
+}
 
 /** The figure above a scatter: how closely the two move, the trend, and the medians at either end. */
-export function relateFigure(
-  related: Relation,
-  x: Series,
-  y: Series,
-  context: { window: string; by: PairedBy },
-): Figure | { unfit: string } {
-  const things = context.by === "block" ? "blocks" : "steps";
+export function relateFigure(related: Relation, x: Series, y: Series, context: RelateContext): Figure | { unfit: string } {
+  const things = context.by === "step" ? "steps" : context.ours ? "of our blocks" : "blocks";
   if (related.count < MIN_PAIRS) {
-    return { unfit: `Too few ${things} hold both readings ${context.window} to compare them.` };
+    return { unfit: `Too few ${context.by === "step" ? "steps" : "blocks"} hold both readings ${context.window} to compare them.` };
   }
+  const xName = inSentence(context.names?.x ?? x.label);
+  const yName = context.names?.y ?? y.label;
   const xUnit = context.by === "block" ? blockUnit(x) : x.unit;
   const yUnit = context.by === "block" ? blockUnit(y) : y.unit;
-  const label = `${y.label} against ${inSentence(x.label)}, ${context.window}`;
+  const label = `${yName} against ${xName}, ${context.window}`;
+  const counted = [`${figure(related.count)} ${things}`, context.outside > 0 ? `${figure(context.outside)} past the axes left out` : null];
   if (related.r === null || related.slope === null) {
     return {
       label,
       value: "no spread to compare",
-      detail: `${figure(related.count)} ${things}; one of the two holds the same value throughout`,
+      detail: ["one of the two holds the same value throughout", ...counted].filter(Boolean).join(" · "),
       warn: false,
     };
   }
-  const xs = related.bands;
-  const spread = xs.length > 0 ? xs[xs.length - 1].to - xs[0].from : 0;
+  const words = strength(related.r, related.count);
+  const bands = related.bands;
+  const spread = bands.length > 0 ? bands[bands.length - 1].to - bands[0].from : 0;
   const step = trendStep(spread);
   const change = related.slope * step;
+  const per = MEASURES.has(xUnit) ? `${stepText(step)} ${xUnit}` : `${stepText(step)} ${xName}`;
   const trend =
-    Math.abs(related.r) < 0.1
-      ? null
-      : `about ${withUnit(Math.abs(change), yUnit)} ${change >= 0 ? "more" : "less"} per ${figure(step)} ${xUnit === "per block" ? inSentence(x.label) : xUnit}`;
+    words === "no clear link" ? null : `about ${withUnit(Math.abs(change), yUnit)} ${change >= 0 ? "more" : "less"} per ${per}`;
   const ends =
-    xs.length === 4
-      ? `median ${withUnit(xs[0].median, yUnit)} in the lowest quarter by ${inSentence(x.label)}, ${withUnit(xs[3].median, yUnit)} in the highest`
+    bands.length === 4
+      ? `median ${withUnit(bands[0].median, yUnit)} in the lowest quarter by ${xName}, ${withUnit(bands[3].median, yUnit)} in the highest`
       : null;
+  const r = Math.abs(related.r) < 0.005 ? 0 : related.r;
   return {
     label,
-    value: `r = ${related.r.toFixed(2)}, ${strength(related.r)}`,
-    detail: [trend, ends, `${figure(related.count)} ${things}`].filter(Boolean).join(" · "),
+    value: `r = ${r.toFixed(2)}, ${words}`,
+    detail: [trend, ends, ...counted].filter(Boolean).join(" · "),
     warn: false,
   };
 }
 
-/** The axis top that leaves out the farthest one in a hundred, unless that cuts little. */
-export function axisTop(values: readonly number[]): number {
-  if (values.length === 0) return 1;
-  const sorted = [...values].sort((a, b) => a - b);
-  const max = sorted[sorted.length - 1];
-  const high = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))];
-  return max > high * 1.5 && high > 0 ? high : max;
+/** The trend segment inside the plot, in axis units, or null where it misses the plot. */
+export function trendSegment(
+  slope: number,
+  intercept: number,
+  x: Axis,
+  y: Axis,
+): { x1: number; y1: number; x2: number; y2: number } | null {
+  const at = (value: number): number => slope * value + intercept;
+  let x1 = x.low;
+  let x2 = x.top;
+  if (slope !== 0) {
+    // Where the line crosses the bottom and the top of the plot.
+    const a = (y.low - intercept) / slope;
+    const b = (y.top - intercept) / slope;
+    x1 = Math.max(x1, Math.min(a, b));
+    x2 = Math.min(x2, Math.max(a, b));
+  } else if (intercept < y.low || intercept > y.top) {
+    return null;
+  }
+  if (!(x2 > x1)) return null;
+  return { x1, y1: at(x1), x2, y2: at(x2) };
 }
