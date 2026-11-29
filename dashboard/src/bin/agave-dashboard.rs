@@ -45,8 +45,8 @@ Usage: agave-dashboard --ledger <DIR> [OPTIONS]
   --ask-model <ID>       The model asked [default: claude-opus-5-5]
   --ask-daily-requests <N>  Questions answered a UTC day across every viewer [default: 500]
   --ask-daily-tokens <N>    Tokens spent a UTC day across every viewer [default: 2000000]
-  --ask-client-header <NAME>  A header the proxy sets to each viewer's address; read only from a
-                         loopback peer. Without it every proxied viewer shares one limit
+  --ask-client-header <NAME>  A header the proxy sets (not appends to) with each viewer's address;
+                         read only from a loopback peer. Without it proxied viewers share one limit
   -h, --help             Print this";
 
 const DEFAULT_PORT: u16 = 10999;
