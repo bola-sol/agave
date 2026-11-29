@@ -68,8 +68,8 @@ most 2,048 output tokens, with the viewer's question and up to three earlier
 ones as the only text from the page. It hands back only the tool call. The
 model never states a figure: it says which series, scope, window and operation
 the question asks for, and the page works the figure out as it does for
-Chrome's model. The page says which model answered and that the questions go
-to Anthropic.
+Chrome's model. The page names the model in a pill whose hover says the
+questions go to Anthropic, and each answer's source line says so too.
 
 Each viewer gets five questions at once, then one every two minutes, up to 60
 a day. The whole dashboard stops at `--ask-daily-requests` (500) or
