@@ -65,6 +65,7 @@ import {
   axisOf,
   blockPairs,
   blockUnit,
+  measureOf,
   ownPairs,
   relateFigure,
   relation,
@@ -969,7 +970,7 @@ function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAns
           {waiting}
         </p>
       )}
-      {operation !== "relate" && shown.length > 0 && (
+      {!(operation === "relate" && shown.length === 2) && shown.length > 0 && (
         <div className="ask-charts">
           {shown.map((series, index) => (
             <OwnPanel
@@ -1203,7 +1204,7 @@ const Scatter = memo(function Scatter({
   }, [pairs, stride, xAxis, yAxis]);
   const segment = trend && trendSegment(trend.slope, trend.intercept, xAxis, yAxis);
   const middleY = (yAxis.low + yAxis.top) / 2;
-  const across = MEASURES_SHOWN.has(xUnit) ? xUnit : xName;
+  const across = measureOf(xUnit) ?? xName;
   const things = by === "block" ? "blocks" : "steps";
   return (
     <div className="ask-chart">
@@ -1246,9 +1247,6 @@ const Scatter = memo(function Scatter({
 function along(value: number, axis: Axis): number {
   return (Math.min(Math.max(value, axis.low), axis.top) - axis.low) / (axis.top - axis.low);
 }
-
-/** Units an axis reads well in; for others the axis names the series. */
-const MEASURES_SHOWN: ReadonlySet<string> = new Set(["ms", "SOL", "million CU", "percent", "GiB"]);
 
 /** What the model read and how long it took, as the source line says it. */
 function modelLine({ pickedMillis, operation, operationMillis, by }: ChartsAnswered): string {
