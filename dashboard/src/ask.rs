@@ -170,11 +170,12 @@ fn client_key(address: IpAddr) -> IpAddr {
     }
 }
 
-/// The viewer a request is counted against: the proxy's header when the peer is the proxy.
+/// The viewer a request is counted against: the proxy's header when the peer is the proxy. Of a
+/// list, the last entry is the one the proxy itself wrote.
 pub fn client_of(peer: IpAddr, forwarded: Option<&str>) -> IpAddr {
     let named = forwarded
         .filter(|_| peer.is_loopback())
-        .and_then(|value| value.split(',').next())
+        .and_then(|value| value.rsplit(',').next())
         .and_then(|first| first.trim().parse::<IpAddr>().ok());
     client_key(named.unwrap_or(peer))
 }
@@ -280,9 +281,6 @@ impl Ask {
             }
         };
         let status = response.status().as_u16();
-        let Ok(reply) = response.json::<Value>().await else {
-            return refusal(502, "provider");
-        };
         match status {
             200 => {}
             401 | 403 => {
@@ -296,6 +294,7 @@ impl Ask {
             }
             429 | 500..=599 => return refusal(503, "busy"),
             _ => {
+                let reply = response.json::<Value>().await.unwrap_or_default();
                 log::info!(
                     "dashboard: ask call answered {status}: {}",
                     reply["error"]["message"].as_str().unwrap_or("")
@@ -303,6 +302,9 @@ impl Ask {
                 return refusal(502, "provider");
             }
         }
+        let Ok(reply) = response.json::<Value>().await else {
+            return refusal(502, "provider");
+        };
         let usage = &reply["usage"];
         let tokens = usage["input_tokens"]
             .as_u64()
@@ -388,6 +390,11 @@ mod tests {
 
     /// A provider answering every call with `status` and `body`, sending each request it got.
     async fn provider(status: u16, body: Value) -> (String, mpsc::UnboundedReceiver<String>) {
+        provider_raw(status, &body.to_string()).await
+    }
+
+    async fn provider_raw(status: u16, body: &str) -> (String, mpsc::UnboundedReceiver<String>) {
+        let body = body.to_string();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -414,7 +421,6 @@ mod tests {
                     }
                 }
                 let _ = sender.send(String::from_utf8_lossy(&got).into_owned());
-                let body = body.to_string();
                 let reply = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: \
                      {}\r\nconnection: close\r\n\r\n{body}",
@@ -511,6 +517,17 @@ mod tests {
             let ask = Ask::with_url(config(), &url).unwrap();
             assert_eq!(ask.answer(VIEWER, QUESTION, 0).await, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn test_provider_errors_without_json_are_still_read_by_status() {
+        let (url, _sent) = provider_raw(503, "<html>unavailable</html>").await;
+        let ask = Ask::with_url(config(), &url).unwrap();
+        assert_eq!(ask.answer(VIEWER, QUESTION, 0).await, refusal(503, "busy"));
+        let (url, _sent) = provider_raw(401, "").await;
+        let ask = Ask::with_url(config(), &url).unwrap();
+        assert_eq!(ask.answer(VIEWER, QUESTION, 0).await, refusal(503, "off"));
+        assert_eq!(ask.model(), None);
     }
 
     #[tokio::test]
@@ -624,7 +641,7 @@ mod tests {
     #[test]
     fn test_the_viewer_is_the_proxy_header_only_from_loopback_and_v6_by_its_64() {
         let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        assert_eq!(client_of(loopback, Some("203.0.113.7, 10.0.0.1")), VIEWER);
+        assert_eq!(client_of(loopback, Some("10.0.0.1, 203.0.113.7")), VIEWER);
         assert_eq!(client_of(loopback, Some("not an address")), loopback);
         assert_eq!(client_of(VIEWER, Some("198.51.100.1")), VIEWER);
         let v6: IpAddr = "2001:db8:1:2:3:4:5:6".parse().unwrap();
