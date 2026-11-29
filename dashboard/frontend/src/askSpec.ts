@@ -3,7 +3,7 @@
  *  works every figure out itself. */
 
 import { MAX_SERIES, MAX_WINDOW_MILLIS, MIN_WINDOW_MILLIS, SERIES, type AskedWindow, type Series } from "./ask";
-import { comparing, directed, OPERATIONS, thresholdOf, type Operation, type ThresholdRead } from "./askFigures";
+import { comparing, directed, HOSTED_OPERATIONS, thresholdOf, type Operation, type ThresholdRead } from "./askFigures";
 import { asksEarned, asksProduction, epochAsked, ownScope, ownThresholdOf, OWN_KEYS } from "./askOwn";
 
 /** The facts the answer cards take from a request beyond its series, window and operation. */
@@ -90,7 +90,7 @@ export function readCall(call: unknown): Called | null {
   }
   const scope = oneOf(input.scope, SCOPES);
   const window = oneOf(input.window, WINDOWS);
-  const operation = oneOf(input.operation, OPERATIONS);
+  const operation = oneOf(input.operation, HOSTED_OPERATIONS);
   const minutes = input.minutes;
   if (!scope || !window || !operation) return null;
   if (minutes !== null && !(typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0)) return null;
@@ -182,7 +182,7 @@ export function hostedRequest(): { system: string; tools: object[] } {
     "- scope: ours when the request is about this validator's own blocks (we, our, as leader, what we built, skipped or earned); otherwise all.",
     `- Our blocks hold only ${own.join(", ")}.`,
     "- window: this_epoch or last_epoch when the request names an epoch; otherwise past, with minutes the span it names, or null for none.",
-    "- operation: chart for a plain chart; total, mean, highest or lowest for that figure (worst, slowest or longest time is highest; best, fastest or shortest is lowest); share for one series as a part of another (failed of transactions, repaired or recovered of shreds, priority fees of fees); when_above or when_below for when a series was over or under a value.",
+    "- operation: chart for a plain chart; total, mean, highest or lowest for that figure (worst, slowest or longest time is highest; best, fastest or shortest is lowest); share for one series as a part of another (failed of transactions, repaired or recovered of shreds, priority fees of fees); when_above or when_below for when a series was over or under a value; relate for how one series goes with, depends on or affects another, with exactly two series, the one that may drive the other first (how transactions per block affect replay time: transactions, then replay).",
     "- thresholds: each value the request compares a series against, converted to that series' unit below. For transactions in our blocks the unit is per block.",
     "- leader_slots: true when the request asks how many leader slots we produced or skipped, or our skip rate.",
     "- earnings: true when the request asks what we earned.",
@@ -202,7 +202,7 @@ export function hostedRequest(): { system: string; tools: object[] } {
         scope: { type: "string", enum: SCOPES },
         window: { type: "string", enum: WINDOWS },
         minutes: { anyOf: [{ type: "integer" }, { type: "null" }] },
-        operation: { type: "string", enum: OPERATIONS },
+        operation: { type: "string", enum: HOSTED_OPERATIONS },
         thresholds: {
           type: "array",
           items: {

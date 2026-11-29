@@ -21,6 +21,15 @@ export interface Earlier {
   read_as: string;
 }
 
+/** A model id as people name it: "claude-opus-5-5" is Claude Opus 5.5; an id of another shape is
+ *  shown as it is. */
+export function modelName(id: string): string {
+  const parts = /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/.exec(id);
+  if (!parts) return id;
+  const [, family, major, minor] = parts;
+  return `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)} ${minor ? `${major}.${minor}` : major}`;
+}
+
 /** The server waits thirty seconds on the provider. */
 export const HOSTED_TIMEOUT_MS = 40_000;
 

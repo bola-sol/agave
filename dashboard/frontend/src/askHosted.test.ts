@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { askHosted, HOSTED_TIMEOUT_MS } from "./askHosted";
+import { askHosted, HOSTED_TIMEOUT_MS, modelName } from "./askHosted";
 
 const answer = {
   name: "answer",
@@ -85,5 +85,14 @@ describe("askHosted", () => {
       throw new Error("offline");
     };
     expect(await askHosted("q", [], new AbortController().signal, broken)).toEqual({ kind: "failed", reason: "busy" });
+  });
+});
+
+describe("modelName", () => {
+  it("names a Claude id as people say it and leaves another as it is", () => {
+    expect(modelName("claude-opus-5-5")).toBe("Claude Opus 5.5");
+    expect(modelName("claude-fable-5")).toBe("Claude Fable 5");
+    expect(modelName("claude-sonnet-4-6")).toBe("Claude Sonnet 4.6");
+    expect(modelName("some-other-model")).toBe("some-other-model");
   });
 });

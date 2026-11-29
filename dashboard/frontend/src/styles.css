@@ -12318,6 +12318,33 @@ body {
   fill: color-mix(in srgb, var(--flow) 55%, var(--panel));
 }
 
+.ask-model {
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-raised);
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  cursor: help;
+}
+
+/* A dot per pair: a zero-length stroke with a round cap, kept round on the stretched plot. */
+.ask-dots {
+  fill: none;
+  stroke: color-mix(in srgb, var(--flow) 70%, var(--panel));
+  stroke-width: 3;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.ask-trend {
+  stroke: var(--text);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+  vector-effect: non-scaling-stroke;
+}
+
 /* The spans a condition held: terracotta, as the accent means "now". */
 .ask-span {
   fill: color-mix(in srgb, var(--warn) 16%, transparent);
