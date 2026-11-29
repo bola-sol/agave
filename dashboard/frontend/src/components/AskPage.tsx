@@ -187,8 +187,10 @@ export function AskPage(): ReactElement {
       if (reply.kind === "failed") {
         if (reply.reason === "off") hostedOff();
         // The owner's allowance is spent for the day: Chrome's model answers where it can.
-        if ((reply.reason === "capped" || reply.reason === "off") && nano) askNano(request, id, controller);
-        else settle({ kind: "failed", reason: reply.reason });
+        if ((reply.reason === "capped" || reply.reason === "off") && nano) {
+          setItems((held) => held.map((item) => (item.id === id ? { ...item, hosted: null } : item)));
+          askNano(request, id, controller);
+        } else settle({ kind: "failed", reason: reply.reason });
         return;
       }
       if (reply.kind === "decline") {
@@ -298,7 +300,8 @@ export function AskPage(): ReactElement {
     ask(typed);
   };
 
-  if (model.state === "unavailable" && hosted === null) {
+  // Answers already given stay on screen when the hosted model goes away.
+  if (model.state === "unavailable" && hosted === null && items.length === 0) {
     return (
       <div className="ask">
         <section className="card ask-box">
@@ -315,7 +318,11 @@ export function AskPage(): ReactElement {
         <div className="card-head">
           <h2 className="card-title">Ask</h2>
           <span className="card-aside">
-            {hosted === null ? "answered by Chrome's built-in model, on this device" : `answered by ${hosted}; questions are sent to Anthropic`}
+            {hosted !== null
+              ? `answered by ${hosted}; questions are sent to Anthropic`
+              : nano || model.state !== "unavailable"
+                ? "answered by Chrome's built-in model, on this device"
+                : "no model answers in this browser now"}
           </span>
         </div>
         <form className="ask-form" onSubmit={submit}>
