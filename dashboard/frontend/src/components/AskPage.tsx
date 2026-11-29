@@ -32,12 +32,9 @@ import {
 } from "../ask";
 import {
   answerFigure,
-  comparing,
-  directed,
   readAs,
   shareFigure,
   sharePair,
-  thresholdOf,
   withoutThreshold,
   type Answered as Worked,
   type FigureContext,
@@ -47,23 +44,19 @@ import {
 } from "../askFigures";
 import { askModel, useAskModel, type AskModelSnapshot } from "../askModel";
 import {
-  asksEarned,
-  asksProduction,
   earningsLine,
-  epochAsked,
   OWN_KEYS,
   ownAmount,
   ownEmpty,
   ownFigure,
   ownLabel,
   ownReadings,
-  ownScope,
-  ownThresholdOf,
   production,
   readOwnBlocks,
   type OwnReading,
   type OwnWindow,
 } from "../askOwn";
+import { readTyped, type Reading } from "../askSpec";
 import { useBalancesHidden } from "../balances";
 import { clockTime, count } from "../format";
 import { heldShortLabel, type BlockHead } from "../produced";
@@ -83,6 +76,8 @@ type Answered =
       /** What to work out beside the charts; null where it was not read. */
       operation: Operation | null | "pending";
       operationMillis: number | null;
+      /** What else the request was read as asking. */
+      reading: Reading;
     }
   | { kind: "why" }
   | { kind: "none" }
@@ -169,9 +164,10 @@ export function AskPage(): ReactElement {
         ),
       );
     });
+    const reading = readTyped(request);
     void askModel.pickSeries(request, controller.signal).then((picked) => {
       // A question about our leader slots takes no series the request does not name, as "skips" is none.
-      const production = asksProduction(request);
+      const production = reading.production;
       const unnamed = picked.kind === "series" && !picked.series.some((series) => namesSeries(request, series));
       if (picked.kind === "series" && !(production && unnamed)) {
         settle({
@@ -183,11 +179,12 @@ export function AskPage(): ReactElement {
           note: notDrawnNote(leftOut(request, picked.series, SERIES), picked.unmatched),
           operation,
           operationMillis,
+          reading,
         });
         return;
       }
       // Our leader slots and what we earned are answered without a series of the slot history.
-      if (picked.kind !== "failed" && (production || asksEarned(request))) {
+      if (picked.kind !== "failed" && (production || reading.earned)) {
         settle({
           kind: "charts",
           charts: [],
@@ -196,6 +193,7 @@ export function AskPage(): ReactElement {
           note: null,
           operation,
           operationMillis,
+          reading,
         });
         return;
       }
@@ -398,11 +396,12 @@ type Scope = "ours" | "all";
 
 /** A request our own blocks can answer starts on them when it says so, and either way can switch. */
 function ScopedAnswer({ typed, answer }: { typed: string; answer: ChartsAnswered }): ReactElement {
+  const { reading } = answer;
   const ownable = useMemo(
-    () => answer.charts.some((chart) => OWN_KEYS.has(chart.series.key)) || asksProduction(typed) || asksEarned(typed),
-    [answer.charts, typed],
+    () => answer.charts.some((chart) => OWN_KEYS.has(chart.series.key)) || reading.production || reading.earned,
+    [answer.charts, reading],
   );
-  const [scope, setScope] = useState<Scope>(() => (ownable && ownScope(typed) ? "ours" : "all"));
+  const [scope, setScope] = useState<Scope>(() => (ownable && reading.ours ? "ours" : "all"));
   // Each side is drawn once first shown and kept, so switching back keeps its window and readings.
   const [shown, setShown] = useState<ReadonlySet<Scope>>(() => new Set([scope]));
   const holder = useRef<HTMLDivElement>(null);
@@ -460,11 +459,11 @@ function ChartsAnswer({
   answer: ChartsAnswered;
   toggle: ReactElement | null;
 }): ReactElement {
-  const { charts, asked, pickedMillis, operation, operationMillis } = answer;
+  const { charts, asked, operation, reading } = answer;
   // Asked of our own blocks with nothing they measure: every leader's chart, said so.
   const perSlotAsked = charts.some((chart) => chart.series.source === "slots");
   const note =
-    [answer.note, toggle === null && perSlotAsked && ownScope(typed) ? NOT_OURS : null].filter(Boolean).join(" ") || null;
+    [answer.note, toggle === null && perSlotAsked && reading.ours ? NOT_OURS : null].filter(Boolean).join(" ") || null;
   // Always the live validator: a request for the past hour means the hour up to now.
   const live = useRequests();
   const perSlot = charts.some((chart) => chart.series.source === "slots");
@@ -475,7 +474,7 @@ function ChartsAnswer({
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   const drawn = useRef<typeof pick | null>(null);
   // Read from the request alone, so the window's blocks can be counted against them as it loads.
-  const thresholds = useMemo(() => charts.map((chart) => thresholdOf(typed, chart.series)), [typed, charts]);
+  const thresholds = useMemo(() => charts.map((chart) => reading.threshold(chart.series, false)), [reading, charts]);
   const pair = useMemo(() => sharePair(charts.map((chart) => chart.series)), [charts]);
 
   useEffect(() => {
@@ -545,11 +544,11 @@ function ChartsAnswer({
     if (loaded.state !== "ready" || read === null) return { panels: charts.map(() => null), share: null };
     const base: Omit<FigureContext, "threshold"> = {
       window: windowLabel(loaded.millis),
-      comparing: comparing(typed),
+      comparing: reading.comparing,
       clock: clockTime,
     };
     const panels = charts.map((chart, index) =>
-      answerFigure(directed(read, typed, chart.series), chart.series, loaded.bins[index] ?? null, {
+      answerFigure(reading.directed(read, chart.series), chart.series, loaded.bins[index] ?? null, {
         ...base,
         threshold: thresholds[index],
       }),
@@ -565,7 +564,7 @@ function ChartsAnswer({
       share = shareFigure(pair, part, whole, { ...base, threshold: null });
     }
     return { panels, share };
-  }, [loaded, read, charts, thresholds, pair, typed]);
+  }, [loaded, read, charts, thresholds, pair, reading]);
 
   const choose = (next: number): void => setPick((held) => ({ millis: next, turn: held.turn + 1 }));
   const own = WINDOWS.some((entry) => entry.millis === asked.millis);
@@ -605,7 +604,7 @@ function ChartsAnswer({
             bins={loaded.state === "ready" ? loaded.bins[index] : null}
             waiting={WAITING[waiting]}
             announce={loaded.state === "ready" || index === 0}
-            operation={directed(read, typed, chart.series)}
+            operation={reading.directed(read, chart.series)}
             threshold={thresholds[index]}
             worked={worked.panels[index]}
           />
@@ -614,7 +613,7 @@ function ChartsAnswer({
       <p className="ask-source">
         {[
           ...(loaded.state === "ready" ? sources(loaded, loaded.millis) : []),
-          modelLine(pickedMillis, operation, operationMillis),
+          modelLine(answer),
           ...(loaded.state === "ready" ? shortfalls(loaded) : []),
           ...(asked.clamped ? ["windows run from 5 minutes to 6 hours"] : []),
         ].join(" · ")}
@@ -658,25 +657,25 @@ const FEES = SERIES.find((series) => series.key === "fees");
 
 /** Figures over the blocks this validator built and the cluster kept, from the Slots page's list. */
 function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAnswered; toggle: ReactElement | null }): ReactElement {
-  const { charts, asked, pickedMillis, operation, operationMillis } = answer;
+  const { charts, asked, operation, reading } = answer;
   const live = useRequests();
   const canRead = useCanRead(live, false);
   const hasEpoch = useSyncExternalStore(live.subscribe, () => live.get("epoch", "new") !== undefined);
   const balancesHidden = useBalancesHidden();
   // An epoch or window the request named stands; otherwise this epoch.
   const [pick, setPick] = useState<OwnPick>(() => ({
-    window: epochAsked(typed) ?? (asked.given ? asked.millis : "this"),
+    window: reading.epoch ?? (asked.given ? asked.millis : "this"),
     turn: 0,
   }));
   const [loaded, setLoaded] = useState<OwnLoaded>({ state: "loading" });
   const drawn = useRef<OwnPick | null>(null);
-  const earned = asksEarned(typed);
+  const earned = reading.earned;
   const shown = useMemo(() => {
     const own = charts.filter((chart) => OWN_KEYS.has(chart.series.key)).map((chart) => chart.series);
     return own.length === 0 && earned && FEES ? [FEES] : own;
   }, [charts, earned]);
   const others = charts.filter((chart) => !OWN_KEYS.has(chart.series.key)).map((chart) => chart.series.label);
-  const thresholds = useMemo(() => shown.map((series) => ownThresholdOf(typed, series)), [typed, shown]);
+  const thresholds = useMemo(() => shown.map((series) => reading.threshold(series, true)), [reading, shown]);
 
   useEffect(() => {
     if (!canRead || drawn.current === pick) return;
@@ -735,7 +734,7 @@ function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAns
   const worked = useMemo(() => {
     if (!ready || operation === "pending") return shown.map(() => null);
     return shown.map((series, index) => {
-      const directedOp = directed(operation, typed, series);
+      const directedOp = reading.directed(operation, series);
       // What we earned is a total where nothing else was asked.
       const op = earned && (directedOp === null || directedOp === "chart") ? "total" : directedOp;
       return ownFigure(op, series, ready.blocks, ready.rates, {
@@ -745,13 +744,13 @@ function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAns
         short,
       });
     });
-  }, [ready, operation, shown, typed, earned, thresholds, short]);
+  }, [ready, operation, shown, reading, earned, thresholds, short]);
   const readings = useMemo(
     () => (ready ? shown.map((series) => ownReadings(ready.blocks, series.key, ready.rates)) : null),
     [ready, shown],
   );
   const headlines: Worked[] = [];
-  if (ready && asksProduction(typed)) {
+  if (ready && reading.production) {
     headlines.push(
       ready.epoch === null
         ? { unfit: "Leader slot counts are kept by epoch: This epoch or Last epoch gives them." }
@@ -818,7 +817,7 @@ function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAns
       <p className="ask-source">
         {[
           ready ? `${count(ready.blocks.length)} of our blocks from the Slots page's list, ${ready.label}` : null,
-          modelLine(pickedMillis, operation, operationMillis),
+          modelLine(answer),
           short,
           asked.clamped ? "windows run from 5 minutes to 6 hours" : null,
         ]
@@ -951,7 +950,7 @@ const OwnChart = memo(function OwnChart({
 });
 
 /** What the model read and how long it took, as the source line says it. */
-function modelLine(pickedMillis: number, operation: Operation | null | "pending", operationMillis: number | null): string {
+function modelLine({ pickedMillis, operation, operationMillis }: ChartsAnswered): string {
   const seconds = (millis: number): string => `${(millis / 1000).toFixed(1)} s`;
   if (operation === "pending") return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · reading the operation…`;
   if (operation === null) return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · the operation was not read`;
