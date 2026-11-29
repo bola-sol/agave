@@ -24,7 +24,8 @@ export interface Earlier {
 /** A model id as people name it: "claude-opus-5-5" is Claude Opus 5.5; an id of another shape is
  *  shown as it is. */
 export function modelName(id: string): string {
-  const parts = /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/.exec(id);
+  // A minor version is one or two digits; a dated snapshot's eight-digit date is left off.
+  const parts = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
   if (!parts) return id;
   const [, family, major, minor] = parts;
   return `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)} ${minor ? `${major}.${minor}` : major}`;

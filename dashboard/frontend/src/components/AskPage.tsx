@@ -11,6 +11,7 @@ import {
   bucket,
   ceiling,
   figure,
+  inSentence,
   HOST_SERIES,
   HOST_STEP_MILLIS,
   hostBins,
@@ -61,16 +62,18 @@ import {
   type OwnWindow,
 } from "../askOwn";
 import {
-  axisTop,
+  axisOf,
   blockPairs,
   blockUnit,
   ownPairs,
   relateFigure,
   relation,
   stepPairs,
+  trendSegment,
+  within,
+  type Axis,
   type Pair,
   type PairedBy,
-  type Relation,
 } from "../askRelate";
 import { readAsLine, readSpec, readTyped, specWindow, type Decline, type Reading } from "../askSpec";
 import { useBalancesHidden } from "../balances";
@@ -379,7 +382,7 @@ function ModelPill({ hosted, chrome }: { hosted: string | null; chrome: boolean 
         ? ["Model: Chrome built-in", "Answered on this device; nothing typed leaves the browser."]
         : ["No model", "No model answers in this browser now."];
   return (
-    <span className="ask-model" title={where} aria-label={`${label}. ${where}`}>
+    <span className="ask-model" title={where}>
       {label}
     </span>
   );
@@ -599,6 +602,8 @@ function ChartsAnswer({
   // Read from the request alone, so the window's blocks can be counted against them as it loads.
   const thresholds = useMemo(() => charts.map((chart) => reading.threshold(chart.series, false)), [reading, charts]);
   const pair = useMemo(() => sharePair(charts.map((chart) => chart.series)), [charts]);
+  // Only a comparison pairs the window's blocks, so only it keeps them.
+  const relating = operation === "relate";
 
   useEffect(() => {
     // A reconnect reads again only what is not yet drawn, and leaves a drawn chart at its own time.
@@ -648,8 +653,8 @@ function ChartsAnswer({
                 from,
                 to,
                 bins,
-                rows: slotRows?.rows ?? null,
-                range: readings,
+                rows: relating ? (slotRows?.rows ?? null) : null,
+                range: relating ? readings : null,
                 slots: slotRows && { count: slotRows.rows.length, reached: slotRows.reached },
                 host: readings && { stepMillis: readings.step_ms, heldFrom: readings.held_from },
                 whole,
@@ -663,7 +668,7 @@ function ChartsAnswer({
     return () => {
       stale = true;
     };
-  }, [canRead, live, pick, charts, perSlot, thresholds, pair]);
+  }, [canRead, live, pick, charts, perSlot, thresholds, pair, relating]);
 
   const read = operation === "pending" ? null : operation;
   const worked = useMemo(() => {
@@ -697,7 +702,6 @@ function ChartsAnswer({
     if (charts.length !== 2) return { unfit: `A comparison takes two series; this request has ${charts.length}.` };
     if (loaded.state !== "ready") return null;
     const [x, y] = [charts[0].series, charts[1].series];
-    const by: PairedBy = x.source === "slots" && y.source === "slots" ? "block" : "step";
     const pairs =
       x.source === "slots" && y.source === "slots"
         ? loaded.rows
@@ -706,8 +710,8 @@ function ChartsAnswer({
         : loaded.range
           ? stepPairs(loaded.rows, loaded.range, x, y, hostBins)
           : [];
-    const counted = relation(pairs);
-    return { x, y, by, pairs, counted, worked: relateFigure(counted, x, y, { window: windowLabel(loaded.millis), by }) };
+    const by: PairedBy = x.source === "slots" && y.source === "slots" ? "block" : "step";
+    return relateOf(pairs, x, y, by, windowLabel(loaded.millis), false);
   }, [read, charts, loaded]);
 
   const choose = (next: number): void => setPick((held) => ({ millis: next, turn: held.turn + 1 }));
@@ -748,20 +752,20 @@ function ChartsAnswer({
           {WAITING[waiting]}
         </p>
       ) : (
-      <div className="ask-charts">
-        {charts.map((chart, index) => (
-          <SeriesPanel
-            key={chart.series.key}
-            chart={chart}
-            bins={loaded.state === "ready" ? loaded.bins[index] : null}
-            waiting={WAITING[waiting]}
-            announce={loaded.state === "ready" || index === 0}
-            operation={reading.directed(read, chart.series)}
-            threshold={thresholds[index]}
-            worked={worked.panels[index]}
-          />
-        ))}
-      </div>
+        <div className="ask-charts">
+          {charts.map((chart, index) => (
+            <SeriesPanel
+              key={chart.series.key}
+              chart={chart}
+              bins={loaded.state === "ready" ? loaded.bins[index] : null}
+              waiting={WAITING[waiting]}
+              announce={loaded.state === "ready" || index === 0}
+              operation={reading.directed(read, chart.series)}
+              threshold={thresholds[index]}
+              worked={worked.panels[index]}
+            />
+          ))}
+        </div>
       )}
       <p className="ask-source">
         {[
@@ -906,10 +910,7 @@ function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAns
     if (operation !== "relate") return null;
     if (shown.length !== 2) return { unfit: `A comparison takes two series our blocks hold; this request has ${shown.length}.` };
     if (!ready || !readings) return null;
-    const pairs = ownPairs(readings[0], readings[1]);
-    const counted = relation(pairs);
-    const [x, y] = [shown[0], shown[1]];
-    return { x, y, by: "block", pairs, counted, worked: relateFigure(counted, x, y, { window: ready.label, by: "block" }) };
+    return relateOf(ownPairs(readings[0], readings[1]), shown[0], shown[1], "block", ready.label, true);
   }, [operation, shown, ready, readings]);
   const headlines: Worked[] = [];
   if (ready && reading.production) {
@@ -963,7 +964,12 @@ function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAns
       ))}
       {ownRelated && "unfit" in ownRelated && <FigureLine worked={ownRelated} />}
       {ownRelated && !("unfit" in ownRelated) && <RelatePanel related={ownRelated} />}
-      {!(ownRelated && !("unfit" in ownRelated)) && shown.length > 0 && (
+      {operation === "relate" && shown.length === 2 && !ownRelated && (
+        <p className="ask-plain ask-waiting" role="status">
+          {waiting}
+        </p>
+      )}
+      {operation !== "relate" && shown.length > 0 && (
         <div className="ask-charts">
           {shown.map((series, index) => (
             <OwnPanel
@@ -1119,78 +1125,91 @@ interface Related {
   y: Series;
   by: PairedBy;
   pairs: Pair[];
-  counted: Relation;
+  xAxis: Axis;
+  yAxis: Axis;
+  outside: number;
+  /** The fitted line, or null where the figure is refused. */
+  trend: { slope: number; intercept: number } | null;
   worked: Worked;
+  /** The series as their figures name them, where they differ from the labels. */
+  names?: { x: string; y: string };
+}
+
+/** The pairs on two axes, with the figures worked out over those inside both. */
+function relateOf(pairs: Pair[], x: Series, y: Series, by: PairedBy, window: string, ours: boolean): Related {
+  const xAxis = axisOf(pairs.map((pair) => pair.x));
+  const yAxis = axisOf(pairs.map((pair) => pair.y));
+  const { kept, outside } = within(pairs, xAxis, yAxis);
+  const counted = relation(kept);
+  const names = ours ? { x: ownLabel(x).head, y: ownLabel(y).head } : undefined;
+  const worked = relateFigure(counted, x, y, { window, by, names, ours, outside });
+  const trend =
+    !("unfit" in worked) && counted.slope !== null && counted.intercept !== null
+      ? { slope: counted.slope, intercept: counted.intercept }
+      : null;
+  return { x, y, by, pairs, xAxis, yAxis, outside, trend, worked, names };
 }
 
 /** The two series against each other: what was compared, the figure, and a dot per block or step. */
 function RelatePanel({ related }: { related: Related }): ReactElement {
-  const { x, y, by, pairs, counted, worked } = related;
-  const xUnit = by === "block" ? blockUnit(x) : x.unit;
-  const yUnit = by === "block" ? blockUnit(y) : y.unit;
+  const { x, y, by, pairs, worked, names } = related;
+  const xName = inSentence(names?.x ?? x.label);
   return (
     <div className="ask-series">
       <div className="ask-read">
         <span className="ask-read-label">Read as</span>
         <span className="ask-read-series">
-          {y.label} against {x.label.charAt(0).toLowerCase() + x.label.slice(1)}{" "}
-          <span className="ask-read-unit">{by === "block" ? "a dot per block" : "a dot per step"}</span>
+          {names?.y ?? y.label} against {xName} <span className="ask-read-unit">{by === "block" ? "by block" : "by step"}</span>
         </span>
       </div>
       <FigureLine worked={worked} />
       {pairs.length > 0 && (
-        <Scatter pairs={pairs} slope={counted.slope} intercept={counted.intercept} xLabel={x.label} xUnit={xUnit} yUnit={yUnit} />
+        <Scatter
+          related={related}
+          xName={xName}
+          xUnit={by === "block" ? blockUnit(x) : x.unit}
+          yUnit={by === "block" ? blockUnit(y) : y.unit}
+        />
       )}
     </div>
   );
 }
 
-/** Points drawn at most; the figures use every pair. */
+/** Points drawn at most; the figures use every pair inside the axes. */
 const MAX_DOTS = 4000;
 
 const Scatter = memo(function Scatter({
-  pairs,
-  slope,
-  intercept,
-  xLabel,
+  related,
+  xName,
   xUnit,
   yUnit,
 }: {
-  pairs: readonly Pair[];
-  slope: number | null;
-  intercept: number | null;
-  xLabel: string;
+  related: Related;
+  xName: string;
   xUnit: string;
   yUnit: string;
 }): ReactElement {
-  const { dots, xTop, yTop, outside } = useMemo(() => {
-    const xTop = ceiling(axisTop(pairs.map((pair) => pair.x)));
-    const yTop = ceiling(axisTop(pairs.map((pair) => pair.y)));
-    const stride = Math.max(1, Math.ceil(pairs.length / MAX_DOTS));
-    let outside = 0;
-    let dots = "";
-    for (let index = 0; index < pairs.length; index += 1) {
+  const { pairs, xAxis, yAxis, outside, trend, by } = related;
+  const stride = Math.max(1, Math.ceil(pairs.length / MAX_DOTS));
+  const cx = (value: number): number => along(value, xAxis) * WIDTH;
+  const cy = (value: number): number => HEIGHT - along(value, yAxis) * HEIGHT;
+  const dots = useMemo(() => {
+    let path = "";
+    for (let index = 0; index < pairs.length; index += stride) {
       const pair = pairs[index];
-      const off = pair.x > xTop || pair.y > yTop;
-      if (off) outside += 1;
-      if (index % stride !== 0) continue;
-      const cx = (Math.min(Math.max(pair.x, 0), xTop) / xTop) * WIDTH;
-      const cy = HEIGHT - (Math.min(Math.max(pair.y, 0), yTop) / yTop) * HEIGHT;
-      dots += `M${cx.toFixed(1)} ${cy.toFixed(1)}h0`;
+      path += `M${(along(pair.x, xAxis) * WIDTH).toFixed(1)} ${(HEIGHT - along(pair.y, yAxis) * HEIGHT).toFixed(1)}h0`;
     }
-    return { dots, xTop, yTop, outside };
-  }, [pairs]);
-  const yAt = (value: number): number => HEIGHT - (value / yTop) * HEIGHT;
-  const trend =
-    slope !== null && intercept !== null
-      ? { y1: yAt(intercept), y2: yAt(intercept + slope * xTop) }
-      : null;
-  const across = xUnit === "per block" ? xLabel.toLowerCase() : xUnit;
+    return path;
+  }, [pairs, stride, xAxis, yAxis]);
+  const segment = trend && trendSegment(trend.slope, trend.intercept, xAxis, yAxis);
+  const middleY = (yAxis.low + yAxis.top) / 2;
+  const across = MEASURES_SHOWN.has(xUnit) ? xUnit : xName;
+  const things = by === "block" ? "blocks" : "steps";
   return (
     <div className="ask-chart">
       <div className="ask-plot">
-        {[yTop, yTop / 2, 0].map((tick) => (
-          <span key={tick} className="ask-tick" style={{ top: `${(1 - tick / yTop) * 100}%` }}>
+        {[yAxis.top, middleY, yAxis.low].map((tick) => (
+          <span key={tick} className="ask-tick" style={{ top: `${((yAxis.top - tick) / (yAxis.top - yAxis.low)) * 100}%` }}>
             {amount(tick, yUnit)}
           </span>
         ))}
@@ -1199,29 +1218,42 @@ const Scatter = memo(function Scatter({
           <line className="ask-grid" x1={0} x2={WIDTH} y1={HEIGHT / 2} y2={HEIGHT / 2} />
           <line className="ask-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
           <path className="ask-dots" d={dots} />
-          {trend && <line className="ask-trend" x1={0} x2={WIDTH} y1={trend.y1} y2={trend.y2} />}
+          {segment && <line className="ask-trend" x1={cx(segment.x1)} x2={cx(segment.x2)} y1={cy(segment.y1)} y2={cy(segment.y2)} />}
         </svg>
       </div>
       <div className="ask-x" aria-hidden="true">
-        <span>0</span>
-        <span>{amount(xTop / 2, xUnit)}</span>
+        <span>{amount(xAxis.low, xUnit)}</span>
+        <span>{amount((xAxis.low + xAxis.top) / 2, xUnit)}</span>
         <span>
-          {amount(xTop, xUnit)} {across}
+          {amount(xAxis.top, xUnit)} {across}
         </span>
       </div>
-      {outside > 0 && (
+      {(outside > 0 || stride > 1) && (
         <p className="ask-source">
-          {figure(outside)} beyond the axes, drawn at their edge
+          {[
+            stride > 1 ? `one dot drawn for every ${stride} ${things}` : null,
+            outside > 0 ? `${figure(outside)} past the axes, drawn at their edge and left out of the figures` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
       )}
     </div>
   );
 });
 
+/** Where a value sits along an axis, from nought to one, held to its ends. */
+function along(value: number, axis: Axis): number {
+  return (Math.min(Math.max(value, axis.low), axis.top) - axis.low) / (axis.top - axis.low);
+}
+
+/** Units an axis reads well in; for others the axis names the series. */
+const MEASURES_SHOWN: ReadonlySet<string> = new Set(["ms", "SOL", "million CU", "percent", "GiB"]);
+
 /** What the model read and how long it took, as the source line says it. */
 function modelLine({ pickedMillis, operation, operationMillis, by }: ChartsAnswered): string {
   const seconds = (millis: number): string => `${(millis / 1000).toFixed(1)} s`;
-  if (by !== null) return `read by ${modelName(by)} in ${seconds(pickedMillis)}`;
+  if (by !== null) return `sent to Anthropic and read by ${modelName(by)} in ${seconds(pickedMillis)}`;
   if (operation === "pending") return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · reading the operation…`;
   if (operation === null) return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · the operation was not read`;
   return `series and operation read by Chrome's built-in model in ${seconds(Math.max(pickedMillis, operationMillis ?? 0))}`;
