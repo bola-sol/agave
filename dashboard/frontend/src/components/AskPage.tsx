@@ -29,7 +29,9 @@ import {
   windowShort,
   type AskedWindow,
   type Bins,
+  type HostRange,
   type Series,
+  type WindowRows,
 } from "../ask";
 import {
   answerFigure,
@@ -43,7 +45,7 @@ import {
   type Operation,
   type ThresholdRead,
 } from "../askFigures";
-import { askHosted, hostedOff, useHosted, type Earlier, type HostedFailure } from "../askHosted";
+import { askHosted, hostedOff, modelName, useHosted, type Earlier, type HostedFailure } from "../askHosted";
 import { askModel, useAskModel, type AskModelSnapshot } from "../askModel";
 import {
   earningsLine,
@@ -58,6 +60,18 @@ import {
   type OwnReading,
   type OwnWindow,
 } from "../askOwn";
+import {
+  axisTop,
+  blockPairs,
+  blockUnit,
+  ownPairs,
+  relateFigure,
+  relation,
+  stepPairs,
+  type Pair,
+  type PairedBy,
+  type Relation,
+} from "../askRelate";
 import { readAsLine, readSpec, readTyped, specWindow, type Decline, type Reading } from "../askSpec";
 import { useBalancesHidden } from "../balances";
 import { clockTime, count } from "../format";
@@ -317,13 +331,7 @@ export function AskPage(): ReactElement {
       <section className="card ask-box">
         <div className="card-head">
           <h2 className="card-title">Ask</h2>
-          <span className="card-aside">
-            {hosted !== null
-              ? `answered by ${hosted}; questions are sent to Anthropic`
-              : model.state !== "unavailable"
-                ? "answered by Chrome's built-in model, on this device"
-                : "no model answers in this browser now"}
-          </span>
+          <ModelPill hosted={hosted} chrome={model.state !== "unavailable"} />
         </div>
         <form className="ask-form" onSubmit={submit}>
           <input
@@ -359,6 +367,21 @@ export function AskPage(): ReactElement {
         ))}
       </div>
     </div>
+  );
+}
+
+/** Which model answers, with where the questions go on hover. */
+function ModelPill({ hosted, chrome }: { hosted: string | null; chrome: boolean }): ReactElement {
+  const [label, where] =
+    hosted !== null
+      ? [`Model: ${modelName(hosted)}`, "Questions are sent to Anthropic."]
+      : chrome
+        ? ["Model: Chrome built-in", "Answered on this device; nothing typed leaves the browser."]
+        : ["No model", "No model answers in this browser now."];
+  return (
+    <span className="ask-model" title={where} aria-label={`${label}. ${where}`}>
+      {label}
+    </span>
   );
 }
 
@@ -458,7 +481,11 @@ type Loaded =
       /** The window these readings were read for, which a figure names. */
       millis: number;
       from: number;
+      to: number;
       bins: readonly (Bins | null)[];
+      /** The window's blocks and host readings as read, which a comparison pairs. */
+      rows: WindowRows["rows"] | null;
+      range: HostRange | null;
       /** What the slot history gave, or null for a request with no per-slot series. */
       slots: { count: number; reached: boolean } | null;
       /** How the host's readings came, or null for a request with none. */
@@ -619,7 +646,10 @@ function ChartsAnswer({
                 state: "ready",
                 millis: pick.millis,
                 from,
+                to,
                 bins,
+                rows: slotRows?.rows ?? null,
+                range: readings,
                 slots: slotRows && { count: slotRows.rows.length, reached: slotRows.reached },
                 host: readings && { stepMillis: readings.step_ms, heldFrom: readings.held_from },
                 whole,
@@ -662,6 +692,24 @@ function ChartsAnswer({
     return { panels, share };
   }, [loaded, read, charts, thresholds, pair, reading]);
 
+  const related = useMemo((): Related | { unfit: string } | null => {
+    if (read !== "relate") return null;
+    if (charts.length !== 2) return { unfit: `A comparison takes two series; this request has ${charts.length}.` };
+    if (loaded.state !== "ready") return null;
+    const [x, y] = [charts[0].series, charts[1].series];
+    const by: PairedBy = x.source === "slots" && y.source === "slots" ? "block" : "step";
+    const pairs =
+      x.source === "slots" && y.source === "slots"
+        ? loaded.rows
+          ? blockPairs(loaded.rows, x, y, loaded.from, loaded.to)
+          : []
+        : loaded.range
+          ? stepPairs(loaded.rows, loaded.range, x, y, hostBins)
+          : [];
+    const counted = relation(pairs);
+    return { x, y, by, pairs, counted, worked: relateFigure(counted, x, y, { window: windowLabel(loaded.millis), by }) };
+  }, [read, charts, loaded]);
+
   const choose = (next: number): void => setPick((held) => ({ millis: next, turn: held.turn + 1 }));
   const own = WINDOWS.some((entry) => entry.millis === asked.millis);
   const waiting = loaded.state === "ready" ? "empty" : loaded.state === "loading" && !canRead ? "offline" : loaded.state;
@@ -689,9 +737,17 @@ function ChartsAnswer({
         </p>
       )}
       <p className="ask-announce" role="status">
-        {announcement(worked)}
+        {announcement(related ? { panels: ["unfit" in related ? related : related.worked], share: null } : worked)}
       </p>
       {worked.share && <FigureLine worked={worked.share} />}
+      {related && "unfit" in related && <FigureLine worked={related} />}
+      {related && !("unfit" in related) ? (
+        <RelatePanel related={related} />
+      ) : read === "relate" && charts.length === 2 ? (
+        <p className="ask-plain ask-waiting" role="status">
+          {WAITING[waiting]}
+        </p>
+      ) : (
       <div className="ask-charts">
         {charts.map((chart, index) => (
           <SeriesPanel
@@ -706,6 +762,7 @@ function ChartsAnswer({
           />
         ))}
       </div>
+      )}
       <p className="ask-source">
         {[
           ...(loaded.state === "ready" ? sources(loaded, loaded.millis) : []),
@@ -845,6 +902,15 @@ function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAns
     () => (ready ? shown.map((series) => ownReadings(ready.blocks, series.key, ready.rates)) : null),
     [ready, shown],
   );
+  const ownRelated = useMemo((): Related | { unfit: string } | null => {
+    if (operation !== "relate") return null;
+    if (shown.length !== 2) return { unfit: `A comparison takes two series our blocks hold; this request has ${shown.length}.` };
+    if (!ready || !readings) return null;
+    const pairs = ownPairs(readings[0], readings[1]);
+    const counted = relation(pairs);
+    const [x, y] = [shown[0], shown[1]];
+    return { x, y, by: "block", pairs, counted, worked: relateFigure(counted, x, y, { window: ready.label, by: "block" }) };
+  }, [operation, shown, ready, readings]);
   const headlines: Worked[] = [];
   if (ready && reading.production) {
     headlines.push(
@@ -889,13 +955,15 @@ function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAns
         </p>
       )}
       <p className="ask-announce" role="status">
-        {announcement({ panels: worked, share: null })}
+        {announcement({ panels: ownRelated ? ["unfit" in ownRelated ? ownRelated : ownRelated.worked] : worked, share: null })}
         {headlines.length > 0 ? ` ${announcement({ panels: headlines, share: null })}` : ""}
       </p>
       {headlines.map((headline, index) => (
         <FigureLine key={index} worked={headline} />
       ))}
-      {shown.length > 0 && (
+      {ownRelated && "unfit" in ownRelated && <FigureLine worked={ownRelated} />}
+      {ownRelated && !("unfit" in ownRelated) && <RelatePanel related={ownRelated} />}
+      {!(ownRelated && !("unfit" in ownRelated)) && shown.length > 0 && (
         <div className="ask-charts">
           {shown.map((series, index) => (
             <OwnPanel
@@ -1045,10 +1113,115 @@ const OwnChart = memo(function OwnChart({
   );
 });
 
+/** A comparison of two series worked out over the window's pairs. */
+interface Related {
+  x: Series;
+  y: Series;
+  by: PairedBy;
+  pairs: Pair[];
+  counted: Relation;
+  worked: Worked;
+}
+
+/** The two series against each other: what was compared, the figure, and a dot per block or step. */
+function RelatePanel({ related }: { related: Related }): ReactElement {
+  const { x, y, by, pairs, counted, worked } = related;
+  const xUnit = by === "block" ? blockUnit(x) : x.unit;
+  const yUnit = by === "block" ? blockUnit(y) : y.unit;
+  return (
+    <div className="ask-series">
+      <div className="ask-read">
+        <span className="ask-read-label">Read as</span>
+        <span className="ask-read-series">
+          {y.label} against {x.label.charAt(0).toLowerCase() + x.label.slice(1)}{" "}
+          <span className="ask-read-unit">{by === "block" ? "a dot per block" : "a dot per step"}</span>
+        </span>
+      </div>
+      <FigureLine worked={worked} />
+      {pairs.length > 0 && (
+        <Scatter pairs={pairs} slope={counted.slope} intercept={counted.intercept} xLabel={x.label} xUnit={xUnit} yUnit={yUnit} />
+      )}
+    </div>
+  );
+}
+
+/** Points drawn at most; the figures use every pair. */
+const MAX_DOTS = 4000;
+
+const Scatter = memo(function Scatter({
+  pairs,
+  slope,
+  intercept,
+  xLabel,
+  xUnit,
+  yUnit,
+}: {
+  pairs: readonly Pair[];
+  slope: number | null;
+  intercept: number | null;
+  xLabel: string;
+  xUnit: string;
+  yUnit: string;
+}): ReactElement {
+  const { dots, xTop, yTop, outside } = useMemo(() => {
+    const xTop = ceiling(axisTop(pairs.map((pair) => pair.x)));
+    const yTop = ceiling(axisTop(pairs.map((pair) => pair.y)));
+    const stride = Math.max(1, Math.ceil(pairs.length / MAX_DOTS));
+    let outside = 0;
+    let dots = "";
+    for (let index = 0; index < pairs.length; index += 1) {
+      const pair = pairs[index];
+      const off = pair.x > xTop || pair.y > yTop;
+      if (off) outside += 1;
+      if (index % stride !== 0) continue;
+      const cx = (Math.min(Math.max(pair.x, 0), xTop) / xTop) * WIDTH;
+      const cy = HEIGHT - (Math.min(Math.max(pair.y, 0), yTop) / yTop) * HEIGHT;
+      dots += `M${cx.toFixed(1)} ${cy.toFixed(1)}h0`;
+    }
+    return { dots, xTop, yTop, outside };
+  }, [pairs]);
+  const yAt = (value: number): number => HEIGHT - (value / yTop) * HEIGHT;
+  const trend =
+    slope !== null && intercept !== null
+      ? { y1: yAt(intercept), y2: yAt(intercept + slope * xTop) }
+      : null;
+  const across = xUnit === "per block" ? xLabel.toLowerCase() : xUnit;
+  return (
+    <div className="ask-chart">
+      <div className="ask-plot">
+        {[yTop, yTop / 2, 0].map((tick) => (
+          <span key={tick} className="ask-tick" style={{ top: `${(1 - tick / yTop) * 100}%` }}>
+            {amount(tick, yUnit)}
+          </span>
+        ))}
+        <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" role="img" aria-label="A dot for each pair of readings">
+          <line className="ask-grid" x1={0} x2={WIDTH} y1={0.5} y2={0.5} />
+          <line className="ask-grid" x1={0} x2={WIDTH} y1={HEIGHT / 2} y2={HEIGHT / 2} />
+          <line className="ask-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
+          <path className="ask-dots" d={dots} />
+          {trend && <line className="ask-trend" x1={0} x2={WIDTH} y1={trend.y1} y2={trend.y2} />}
+        </svg>
+      </div>
+      <div className="ask-x" aria-hidden="true">
+        <span>0</span>
+        <span>{amount(xTop / 2, xUnit)}</span>
+        <span>
+          {amount(xTop, xUnit)} {across}
+        </span>
+      </div>
+      {outside > 0 && (
+        <p className="ask-source">
+          {figure(outside)} beyond the axes, drawn at their edge
+        </p>
+      )}
+    </div>
+  );
+});
+
 /** What the model read and how long it took, as the source line says it. */
 function modelLine({ pickedMillis, operation, operationMillis, by }: ChartsAnswered): string {
   const seconds = (millis: number): string => `${(millis / 1000).toFixed(1)} s`;
-  if (by !== null) return `read by ${by} in ${seconds(pickedMillis)}`;
+  if (by !== null) return `read by ${modelName(by)} in ${seconds(pickedMillis)}`;
   if (operation === "pending") return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · reading the operation…`;
   if (operation === null) return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · the operation was not read`;
   return `series and operation read by Chrome's built-in model in ${seconds(Math.max(pickedMillis, operationMillis ?? 0))}`;

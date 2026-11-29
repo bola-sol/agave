@@ -3,9 +3,13 @@
 
 import { amount, figure, namesSeries, SERIES, wholeSpans, type Bins, type Series } from "./ask";
 
+/** What Chrome's model is offered; its prompt below was measured with these. */
 export const OPERATIONS = ["chart", "total", "mean", "highest", "lowest", "share", "when_above", "when_below"] as const;
 
-export type Operation = (typeof OPERATIONS)[number];
+/** A hosted model may also ask how one series goes with another. */
+export const HOSTED_OPERATIONS = [...OPERATIONS, "relate"] as const;
+
+export type Operation = (typeof HOSTED_OPERATIONS)[number];
 
 /** As measured on the built-in model; a test holds it to that text, line by line. */
 export const OPERATION_PROMPT = [
@@ -494,7 +498,7 @@ const plural = (count: number, one: string, many: string): string => `${figure(c
 
 /** The figure an operation gives for one series. */
 export function answerFigure(operation: Operation | null, series: Series, bins: Bins | null, context: FigureContext): Answered {
-  if (!operation || operation === "chart" || operation === "share" || !bins) return null;
+  if (!operation || operation === "chart" || operation === "share" || operation === "relate" || !bins) return null;
   const why = unfit(operation, series);
   if (why) return { unfit: why };
   const short = shortfall(bins, context);

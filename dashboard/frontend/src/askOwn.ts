@@ -189,7 +189,7 @@ export function ownFigure(
   rates: TipRates | undefined,
   context: OwnContext,
 ): Answered {
-  if (!operation || operation === "chart" || operation === "share" || !isOwnKey(series.key)) return null;
+  if (!operation || operation === "chart" || operation === "share" || operation === "relate" || !isOwnKey(series.key)) return null;
   const readings = ownReadings(held, series.key, rates);
   if (readings.length === 0) return { unfit: ownEmpty(series, held.length, context.window) };
   const label = OWN_LABEL[series.key];
