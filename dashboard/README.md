@@ -50,6 +50,48 @@ dashboard.example.com {
 Caddy passes the original `Host` through and upgrades websockets on its own, so
 the domain in the site block is the name to allow, and nothing else is needed.
 
+### A hosted model for the Ask page
+
+```bash
+agave-dashboard --ledger <LEDGER> --ask-key-file /etc/agave-dashboard/anthropic.key
+```
+
+With `--ask-key-file`, the Ask page sends each question through the dashboard
+to Anthropic's API, and the tab shows in every browser. The key stays on the
+server, but the page is public: anyone who can open the dashboard can spend it
+by asking. Give the dashboard a key of its own, with a spend limit set in the
+Anthropic Console; that limit is the real stop. The file should be readable
+only by the dashboard's user, and the dashboard warns at start when it is not.
+
+The server writes the model's request itself: a fixed prompt, two tools and at
+most 2,048 output tokens, with the viewer's question and up to three earlier
+ones as the only text from the page. It hands back only the tool call. The
+model never states a figure: it says which series, scope, window and operation
+the question asks for, and the page works the figure out as it does for
+Chrome's model. The page says which model answered and that the questions go
+to Anthropic.
+
+Each viewer gets five questions at once, then one every two minutes, up to 60
+a day. The whole dashboard stops at `--ask-daily-requests` (500) or
+`--ask-daily-tokens` (2,000,000) a UTC day, and the page then falls back to
+Chrome's model where the browser has one. The counts start again when the
+dashboard restarts. `--ask-model` picks the model (`claude-opus-5-5`). A key
+the API refuses turns the hosted model off until the next start.
+
+Behind a proxy every viewer arrives from `127.0.0.1`, so they share one
+viewer's limit unless the proxy names them. With Caddy:
+
+```caddy
+dashboard.example.com {
+	reverse_proxy 127.0.0.1:10999 {
+		header_up X-Dashboard-Client {client_ip}
+	}
+}
+```
+
+and `--ask-client-header X-Dashboard-Client`. The header is read only from a
+loopback peer, and IPv6 viewers are counted by their /64.
+
 ### What the server does on its own
 
 - **Checks `Host`** against the list above before serving anything, so a name
@@ -66,11 +108,14 @@ the domain in the site block is the name to allow, and nothing else is needed.
   come from URLs operators publish on chain, and those are limited to `https`.
 - **Bounds the work a caller can cause**: 8 KB request heads, 4 KB client
   messages, a 10s header timeout and a 15s write timeout.
+- **Takes Ask questions only from its own page**: `POST /ask` needs a
+  same-origin `Origin` and a JSON body of at most 4 KB, runs four at a time,
+  and answers 404 without `--ask-key-file`.
 
 ### What it does not do
 
-- No authentication, no TLS, no rate limiting, no access log. Those belong in
-  the proxy.
+- No authentication, no TLS, no rate limiting beyond the Ask page's own, no
+  access log. Those belong in the proxy.
 - Validator icons are fetched by the viewer's browser from third-party hosts, so
   a viewer's IP address reaches whoever publishes those icons. That is inherent
   to displaying them.
@@ -89,9 +134,10 @@ the domain in the site block is the name to allow, and nothing else is needed.
   names the leaders that skipped most this epoch. All of it is public on chain
   or in gossip.
 - The Ask page hands what a viewer types to the language model built into
-  their own browser, and shows only where the browser has one. Neither the
-  text nor the model's answer is sent to the dashboard or anywhere else; the
-  page then asks the dashboard for slot history, as the schedule does, and for
+  their own browser, and shows only where the browser has one, unless the
+  dashboard was given a key for a hosted model (below). Without that key
+  neither the text nor the model's answer is sent to the dashboard or anywhere
+  else; the page then asks the dashboard for slot history, as the schedule does, and for
   the host's readings, six hours at a time: CPU, load, memory, network, disk
   and UDP drops. Where a figure is asked for, such as a total or when a series
   was over a value, the page works it out from those readings beside the chart.

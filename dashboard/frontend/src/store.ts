@@ -70,6 +70,7 @@ export interface Requests {
   "produced.figures": { params: { before?: number }; reply: FiguresPage | null };
   "produced.detail": { params: { first: number; last: number }; reply: ProducedDetail | null };
   "rewind.range": { params: Record<string, never>; reply: RangeReply | null };
+  "ask.status": { params: Record<string, never>; reply: { hosted: boolean; model: string | null } | null };
   "rewind.read": { params: { segment: number; block: number }; reply: BlockReply | null };
 }
 
