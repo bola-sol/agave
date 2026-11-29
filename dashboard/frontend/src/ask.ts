@@ -451,7 +451,7 @@ export function notDrawnNote(left: readonly Series[], unmatched: boolean): strin
 }
 
 /** A label as it reads inside a sentence: lower case, but for a leading acronym. */
-function inSentence(label: string): string {
+export function inSentence(label: string): string {
   return /^[A-Z][a-z]/.test(label) ? label.charAt(0).toLowerCase() + label.slice(1) : label;
 }
 

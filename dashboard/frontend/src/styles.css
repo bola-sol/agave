@@ -11914,10 +11914,6 @@ body {
   gap: 2px 12px;
 }
 
-.ask-box .card-aside {
-  white-space: normal;
-}
-
 .ask-form {
   display: flex;
   gap: 8px;

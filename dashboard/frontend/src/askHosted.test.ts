@@ -93,6 +93,8 @@ describe("modelName", () => {
     expect(modelName("claude-opus-5-5")).toBe("Claude Opus 5.5");
     expect(modelName("claude-fable-5")).toBe("Claude Fable 5");
     expect(modelName("claude-sonnet-4-6")).toBe("Claude Sonnet 4.6");
+    expect(modelName("claude-opus-4-20250514")).toBe("Claude Opus 4");
+    expect(modelName("claude-sonnet-4-5-20250929")).toBe("Claude Sonnet 4.5");
     expect(modelName("some-other-model")).toBe("some-other-model");
   });
 });
