@@ -211,8 +211,13 @@ export function trendStep(spread: number): number {
   return ([1, 2, 5, 10].find((mult) => mult * power >= quarter) ?? 10) * power;
 }
 
-/** Units a step reads well in: "per 500 ms", but "per 500 transactions" rather than "per second". */
-const MEASURES = new Set(["ms", "SOL", "million CU", "percent", "GiB"]);
+/** A unit as a step or axis names it: "ms per block" as "ms", "percent of the busiest disk" as
+ *  "percent". Null for a bare count per second or block, or an average, which the series' own name
+ *  says better: "per 500 transactions", not "per 500 per second". */
+export function measureOf(unit: string): string | null {
+  const bare = unit.replace(/ per block$/, "").replace(/^percent of .*$/, "percent");
+  return bare === "" || /^per /.test(bare) || /average$/.test(bare) ? null : bare;
+}
 
 /** A small step keeps two significant digits, so 0.0002 SOL is not shown as nought. */
 const stepText = (step: number): string =>
@@ -256,7 +261,7 @@ export function relateFigure(related: Relation, x: Series, y: Series, context: R
   const spread = bands.length > 0 ? bands[bands.length - 1].to - bands[0].from : 0;
   const step = trendStep(spread);
   const change = related.slope * step;
-  const per = MEASURES.has(xUnit) ? `${stepText(step)} ${xUnit}` : `${stepText(step)} ${xName}`;
+  const per = `${stepText(step)} ${measureOf(xUnit) ?? xName}`;
   const trend =
     words === "no clear link" ? null : `about ${withUnit(Math.abs(change), yUnit)} ${change >= 0 ? "more" : "less"} per ${per}`;
   const ends =
