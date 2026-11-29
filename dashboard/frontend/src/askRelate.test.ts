@@ -4,6 +4,7 @@ import {
   axisOf,
   blockPairs,
   blockUnit,
+  measureOf,
   ownPairs,
   relateFigure,
   relation,
@@ -192,6 +193,18 @@ describe("relateFigure", () => {
     expect("detail" in worked && worked.detail).toContain("400 steps");
     const memory = relateFigure(relation(line(400)), host("memory"), replay, { ...context, by: "step" });
     expect("detail" in memory && memory.detail).toContain("per 100 GiB");
+  });
+
+  it("keeps a measure's unit in step mode and names a bare rate", () => {
+    const replay = relateFigure(relation(line(400)), slot("replay"), host("cpu"), { ...context, by: "step" });
+    expect("detail" in replay && replay.detail).toContain("per 100 ms");
+    const network = relateFigure(relation(line(400)), host("net_in"), host("cpu"), { ...context, by: "step" });
+    expect("detail" in network && network.detail).toContain("per 100 MB per second");
+    expect(measureOf("percent of the busiest disk")).toBe("percent");
+    expect(measureOf("million CU per block")).toBe("million CU");
+    expect(measureOf("per second")).toBeNull();
+    expect(measureOf("per block")).toBeNull();
+    expect(measureOf("one-minute average")).toBeNull();
   });
 
   it("keeps an acronym's capital", () => {
