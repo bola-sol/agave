@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SERIES } from "./ask";
-import { OPERATIONS } from "./askFigures";
+import { HOSTED_OPERATIONS } from "./askFigures";
 import copy from "../../src/ask_request.json";
 import { hostedRequest, readAsLine, readCall, readSpec, readTyped, specWindow, type Spec } from "./askSpec";
 
@@ -136,7 +136,7 @@ describe("hostedRequest", () => {
     const { tools } = hostedRequest() as { tools: { name: string; input_schema: { properties: Record<string, { enum?: unknown[]; items?: { enum?: unknown[] } }> } }[] };
     const answer = tools.find((tool) => tool.name === "answer");
     expect(answer?.input_schema.properties.series.items?.enum).toEqual(SERIES.map((series) => series.key));
-    expect(answer?.input_schema.properties.operation.enum).toEqual([...OPERATIONS]);
+    expect(answer?.input_schema.properties.operation.enum).toEqual([...HOSTED_OPERATIONS]);
   });
 
   // The server sends its own copy; `npm run ask-request` writes it again.
