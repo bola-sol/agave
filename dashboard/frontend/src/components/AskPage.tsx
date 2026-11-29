@@ -320,7 +320,7 @@ export function AskPage(): ReactElement {
           <span className="card-aside">
             {hosted !== null
               ? `answered by ${hosted}; questions are sent to Anthropic`
-              : nano || model.state !== "unavailable"
+              : model.state !== "unavailable"
                 ? "answered by Chrome's built-in model, on this device"
                 : "no model answers in this browser now"}
           </span>
