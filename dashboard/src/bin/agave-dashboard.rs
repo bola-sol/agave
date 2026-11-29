@@ -5,13 +5,17 @@
 
 use {
     agave_dashboard::{
-        admin_socket, config::DashboardConfig, event_input::EventInput, mirror::Mirror,
+        admin_socket,
+        ask::{AskConfig, DEFAULT_DAILY_REQUESTS, DEFAULT_DAILY_TOKENS, DEFAULT_MODEL},
+        config::DashboardConfig,
+        event_input::EventInput,
+        mirror::Mirror,
         service::DashboardService,
     },
     solana_core::validator::ValidatorStartProgress,
     std::{
         net::{IpAddr, Ipv4Addr, SocketAddr},
-        os::unix::process::CommandExt,
+        os::unix::{fs::PermissionsExt, process::CommandExt},
         path::{Path, PathBuf},
         process::{Command, ExitCode},
         sync::{
@@ -36,6 +40,13 @@ Usage: agave-dashboard --ledger <DIR> [OPTIONS]
   --history-dir <DIR>    Where the page's history is written and read back after a restart
   --poll-ms <MS>         How often the event streams are read [default: 5]
   --report-secs <SECS>   How often the streams' counts are logged [default: 10]
+  --ask-key-file <PATH>  A file holding an Anthropic API key; the Ask page's questions then go to a
+                         hosted model through this dashboard. Use a key of its own with a spend limit
+  --ask-model <ID>       The model asked [default: claude-opus-5-5]
+  --ask-daily-requests <N>  Questions answered a UTC day across every viewer [default: 500]
+  --ask-daily-tokens <N>    Tokens spent a UTC day across every viewer [default: 2000000]
+  --ask-client-header <NAME>  A header the proxy sets to each viewer's address; read only from a
+                         loopback peer. Without it every proxied viewer shares one limit
   -h, --help             Print this";
 
 const DEFAULT_PORT: u16 = 10999;
@@ -48,6 +59,16 @@ struct Args {
     history_dir: Option<PathBuf>,
     poll: Duration,
     report: Duration,
+    ask: Option<AskArgs>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct AskArgs {
+    key_file: PathBuf,
+    model: String,
+    daily_requests: u32,
+    daily_tokens: u64,
+    client_header: Option<String>,
 }
 
 /// `None` for `--help`.
@@ -59,6 +80,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
     let mut history_dir = None;
     let mut poll_ms = 5u64;
     let mut report_secs = 10u64;
+    let mut ask_key_file = None;
+    let mut ask_model = None;
+    let mut ask_daily_requests = None;
+    let mut ask_daily_tokens = None;
+    let mut ask_client_header = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         // `--flag=value` as well as `--flag value`.
@@ -98,9 +124,66 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
                     .parse()
                     .map_err(|err| format!("--report-secs: {err}"))?
             }
+            "--ask-key-file" => ask_key_file = Some(PathBuf::from(value("--ask-key-file")?)),
+            "--ask-model" => {
+                let model = value("--ask-model")?;
+                let fits = !model.is_empty()
+                    && model.len() <= 64
+                    && model
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-._:@".contains(&byte));
+                if !fits {
+                    return Err(format!("--ask-model: {model:?} is not a model id"));
+                }
+                ask_model = Some(model);
+            }
+            "--ask-daily-requests" => {
+                ask_daily_requests = Some(
+                    value("--ask-daily-requests")?
+                        .parse()
+                        .map_err(|err| format!("--ask-daily-requests: {err}"))?,
+                )
+            }
+            "--ask-daily-tokens" => {
+                ask_daily_tokens = Some(
+                    value("--ask-daily-tokens")?
+                        .parse()
+                        .map_err(|err| format!("--ask-daily-tokens: {err}"))?,
+                )
+            }
+            "--ask-client-header" => {
+                let name = value("--ask-client-header")?;
+                if name.is_empty()
+                    || !name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                {
+                    return Err(format!(
+                        "--ask-client-header: {name:?} is not a header name"
+                    ));
+                }
+                ask_client_header = Some(name);
+            }
             other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
         }
     }
+    let ask = match ask_key_file {
+        Some(key_file) => Some(AskArgs {
+            key_file,
+            model: ask_model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+            daily_requests: ask_daily_requests.unwrap_or(DEFAULT_DAILY_REQUESTS),
+            daily_tokens: ask_daily_tokens.unwrap_or(DEFAULT_DAILY_TOKENS),
+            client_header: ask_client_header,
+        }),
+        None if ask_model.is_some()
+            || ask_daily_requests.is_some()
+            || ask_daily_tokens.is_some()
+            || ask_client_header.is_some() =>
+        {
+            return Err("the --ask-* flags need --ask-key-file".to_string());
+        }
+        None => None,
+    };
     Ok(Some(Args {
         ledger: ledger.ok_or(format!("--ledger is required\n\n{USAGE}"))?,
         listen_addr: SocketAddr::new(bind_address, port),
@@ -108,7 +191,25 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
         history_dir,
         poll: Duration::from_millis(poll_ms.max(1)),
         report: Duration::from_secs(report_secs.max(1)),
+        ask,
     }))
+}
+
+/// The key from its file, trimmed. A file others can read is used with a warning.
+fn read_ask_key(path: &Path) -> Result<String, String> {
+    let shown = path.display();
+    let key =
+        std::fs::read_to_string(path).map_err(|err| format!("--ask-key-file {shown}: {err}"))?;
+    let key = key.trim();
+    if key.is_empty() || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("--ask-key-file {shown}: not a single key"));
+    }
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.permissions().mode() & 0o077 != 0
+    {
+        log::warn!("dashboard: {shown} can be read by others; chmod 600 it");
+    }
+    Ok(key.to_string())
 }
 
 /// True when SIGHUP was ignored at start, as under `nohup`.
@@ -193,6 +294,22 @@ fn main() -> ExitCode {
         .allowed_hosts
         .extend(args.allowed_hosts.iter().cloned());
     config.history_dir = args.history_dir.clone();
+    if let Some(ask) = &args.ask {
+        let key = match read_ask_key(&ask.key_file) {
+            Ok(key) => key,
+            Err(err) => {
+                eprintln!("{err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        config.ask = Some(AskConfig {
+            key,
+            model: ask.model.clone(),
+            daily_requests: ask.daily_requests,
+            daily_tokens: ask.daily_tokens,
+            client_header: ask.client_header.clone(),
+        });
+    }
     let mut service =
         match DashboardService::start(config, start_progress.clone(), exit.clone(), None) {
             Ok(service) => service,
@@ -349,7 +466,95 @@ mod tests {
         );
         assert!(args.allowed_hosts.is_empty());
         assert_eq!(args.history_dir, None);
+        assert_eq!(args.ask, None);
         assert!(parsed(&[]).unwrap_err().starts_with("--ledger is required"));
+    }
+
+    #[test]
+    fn test_ask_flags_are_read_with_their_defaults() {
+        let args = parsed(&["--ledger", "/l", "--ask-key-file", "/k"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            args.ask,
+            Some(AskArgs {
+                key_file: PathBuf::from("/k"),
+                model: DEFAULT_MODEL.to_string(),
+                daily_requests: DEFAULT_DAILY_REQUESTS,
+                daily_tokens: DEFAULT_DAILY_TOKENS,
+                client_header: None,
+            })
+        );
+        let args = parsed(&[
+            "--ledger",
+            "/l",
+            "--ask-key-file=/k",
+            "--ask-model",
+            "claude-sonnet-5-5",
+            "--ask-daily-requests",
+            "50",
+            "--ask-daily-tokens",
+            "100000",
+            "--ask-client-header",
+            "X-Forwarded-For",
+        ])
+        .unwrap()
+        .unwrap();
+        let ask = args.ask.unwrap();
+        assert_eq!(ask.model, "claude-sonnet-5-5");
+        assert_eq!((ask.daily_requests, ask.daily_tokens), (50, 100_000));
+        assert_eq!(ask.client_header.as_deref(), Some("X-Forwarded-For"));
+    }
+
+    #[test]
+    fn test_ask_flags_without_a_key_file_or_with_bad_values_are_refused() {
+        assert!(parsed(&["--ledger", "/l", "--ask-model", "claude-opus-5-5"]).is_err());
+        assert!(
+            parsed(&[
+                "--ledger",
+                "/l",
+                "--ask-key-file",
+                "/k",
+                "--ask-model",
+                "a b"
+            ])
+            .is_err()
+        );
+        assert!(
+            parsed(&[
+                "--ledger",
+                "/l",
+                "--ask-key-file",
+                "/k",
+                "--ask-client-header",
+                "X:Y"
+            ])
+            .is_err()
+        );
+        assert!(
+            parsed(&[
+                "--ledger",
+                "/l",
+                "--ask-key-file",
+                "/k",
+                "--ask-daily-tokens",
+                "-1"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn test_the_key_file_holds_one_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("key");
+        std::fs::write(&file, "sk-ant-test\n").unwrap();
+        assert_eq!(read_ask_key(&file).unwrap(), "sk-ant-test");
+        std::fs::write(&file, "  \n").unwrap();
+        assert!(read_ask_key(&file).is_err());
+        std::fs::write(&file, "two keys\n").unwrap();
+        assert!(read_ask_key(&file).is_err());
+        assert!(read_ask_key(&dir.path().join("absent")).is_err());
     }
 
     #[test]

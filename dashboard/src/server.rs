@@ -4,6 +4,7 @@
 
 use {
     crate::{
+        ask::{self, Ask, client_of},
         collect::{EpochInfo, Replies},
         history::SlotHistory,
         host_history::{HostHistory, MAX_SERIES as MAX_HOST_SERIES, SeriesKey},
@@ -44,6 +45,7 @@ use {
 };
 
 const WEBSOCKET_PATH: &str = "/websocket";
+const ASK_PATH: &str = "/ask";
 
 /// One search at a time across every connection, since each can read the whole history.
 static SEARCHES: Semaphore = Semaphore::const_new(1);
@@ -53,6 +55,12 @@ static READS: Semaphore = Semaphore::const_new(2);
 
 /// Long messages are deflated on the blocking pool, one at a time across every connection.
 static DEFLATES: Semaphore = Semaphore::const_new(1);
+
+/// Four hosted-model calls at a time across every connection; each waits seconds on the provider.
+static ASKS: Semaphore = Semaphore::const_new(4);
+
+/// A question and three earlier ones with how they were read fit well inside this.
+const MAX_ASK_BODY: usize = 4096;
 
 /// A millisecond or two of deflate; a shorter message is deflated as it is sent.
 const DEFLATE_AHEAD_FROM: usize = 64 * 1024;
@@ -128,6 +136,8 @@ pub struct Handles {
     /// Only when the feed is recorded.
     pub rewind: Option<Arc<RewindLog>>,
     pub host: Arc<RwLock<HostHistory>>,
+    /// Only when the owner gave a key for a hosted model.
+    pub ask: Option<Arc<Ask>>,
 }
 
 pub async fn serve(listener: TcpListener, handles: Handles, allowed_hosts: Arc<[String]>) {
@@ -200,6 +210,12 @@ async fn handle(
         // Closing with unread data sends RST rather than FIN, which truncates the response.
         let mut consumed = vec![0u8; head_len];
         socket.read_exact(&mut consumed).await?;
+        if head.starts_with("POST ") && request_path(&head) == ASK_PATH {
+            let peer = socket.peer_addr()?.ip();
+            return serve_ask(socket, &head, peer, handles.ask)
+                .await
+                .map_err(ConnectionError::from);
+        }
         serve_http(socket, &head)
             .await
             .map_err(ConnectionError::from)
@@ -360,6 +376,70 @@ async fn serve_http(mut socket: TcpStream, head: &str) -> io::Result<()> {
     write_and_close(&mut socket, response.as_bytes(), body).await
 }
 
+/// A question for the hosted model. Only a same-origin JSON post is read, so another site's page
+/// cannot spend the owner's key through a viewer's browser.
+async fn serve_ask(
+    mut socket: TcpStream,
+    head: &str,
+    peer: IpAddr,
+    ask: Option<Arc<Ask>>,
+) -> io::Result<()> {
+    let (status, body) = ask_reply(&mut socket, head, peer, ask).await?;
+    let body = body.to_string();
+    let response = response_head(status, "application/json", body.len(), false, "");
+    write_and_close(&mut socket, response.as_bytes(), body.as_bytes()).await
+}
+
+async fn ask_reply(
+    socket: &mut TcpStream,
+    head: &str,
+    peer: IpAddr,
+    ask: Option<Arc<Ask>>,
+) -> io::Result<ask::Reply> {
+    let Some(ask) = ask else {
+        return Ok(ask::refusal(404, "off"));
+    };
+    if header(head, "origin").is_none() || !origin_is_allowed(head) {
+        return Ok(ask::refusal(403, "origin"));
+    }
+    let json = header(head, "content-type").is_some_and(|value| {
+        value
+            .split(';')
+            .next()
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+    });
+    // The head was read whole with whatever of the body came with it.
+    let Some((_, start)) = head.split_once("\r\n\r\n") else {
+        return Ok(ask::refusal(400, "bad_request"));
+    };
+    let Some(length) = header(head, "content-length").and_then(|value| value.parse::<usize>().ok())
+    else {
+        return Ok(ask::refusal(400, "bad_request"));
+    };
+    if !json {
+        return Ok(ask::refusal(400, "bad_request"));
+    }
+    if length > MAX_ASK_BODY {
+        return Ok(ask::refusal(413, "too_large"));
+    }
+    if start.len() > length {
+        return Ok(ask::refusal(400, "bad_request"));
+    }
+    let Ok(_permit) = ASKS.try_acquire() else {
+        return Ok(ask::refusal(503, "busy"));
+    };
+    let mut body = start.as_bytes().to_vec();
+    body.resize(length, 0);
+    timeout(REQUEST_TIMEOUT, socket.read_exact(&mut body[start.len()..]))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ask body"))??;
+    let client = client_of(
+        peer,
+        ask.client_header().and_then(|name| header(head, name)),
+    );
+    Ok(ask.answer(client, &body, timestamp()).await)
+}
+
 /// Embedded assets are written from the binary, not copied.
 async fn write_and_close(socket: &mut TcpStream, head: &[u8], body: &[u8]) -> io::Result<()> {
     timeout(WRITE_TIMEOUT, async {
@@ -432,10 +512,14 @@ fn response_head(
     coding: &str,
 ) -> String {
     let reason = match status {
+        400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Payload Too Large",
         421 => "Misdirected Request",
+        429 => "Too Many Requests",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "OK",
     };
@@ -1022,6 +1106,15 @@ fn answer(
             let leaders = replies.handoff_leaders_between(params.from, params.to);
             encode_with_id("handoff", "bin", id, &leaders)
         }
+        ("ask", "status") => {
+            let model = handles.ask.as_ref().and_then(|ask| ask.model());
+            encode_with_id(
+                "ask",
+                "status",
+                id,
+                &serde_json::json!({ "hosted": model.is_some(), "model": model }),
+            )
+        }
         ("rewind", "range") => {
             let reply = match &handles.rewind {
                 Some(log) => serde_json::json!({ "enabled": true, "segments": log.range() }),
@@ -1090,6 +1183,7 @@ mod tests {
             replies: Arc::default(),
             rewind: None,
             host: Arc::default(),
+            ask: None,
         }
     }
 
@@ -1987,6 +2081,131 @@ mod tests {
         )
         .await;
         assert!(reply.starts_with("HTTP/1.1 405 Method Not Allowed"));
+    }
+
+    /// A post to `/ask`, answered by a dashboard with `ask` set; the model's port is closed, so a
+    /// question that gets through to the call comes back busy.
+    async fn ask_request(request: &[u8], ask: bool, after: Option<&[u8]>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = crate::ask::AskConfig {
+            key: "sk-test".to_string(),
+            model: crate::ask::DEFAULT_MODEL.to_string(),
+            daily_requests: 10,
+            daily_tokens: 10_000,
+            client_header: None,
+        };
+        let ask = ask.then(|| Arc::new(Ask::with_url(config, "http://127.0.0.1:9/").unwrap()));
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let handles = Handles { ask, ..handles() };
+            handle(
+                socket,
+                handles,
+                Limits::new(),
+                &["dash.example".to_string()],
+            )
+            .await
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client.write_all(request).await.unwrap();
+        if let Some(after) = after {
+            sleep(Duration::from_millis(50)).await;
+            client.write_all(after).await.unwrap();
+        }
+        let mut reply = String::new();
+        let _ = client.read_to_string(&mut reply).await;
+        server.await.unwrap().unwrap();
+        reply
+    }
+
+    fn ask_post(origin: &str, kind: &str, body: &str) -> String {
+        format!(
+            "POST /ask HTTP/1.1\r\nHost: dash.example\r\n{origin}Content-Type: {kind}\r\nContent-Length: \
+             {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    const SAME_ORIGIN: &str = "Origin: https://dash.example\r\n";
+
+    #[tokio::test]
+    async fn test_ask_is_not_found_without_a_key() {
+        let post = ask_post(SAME_ORIGIN, "application/json", r#"{"question":"fees"}"#);
+        let reply = ask_request(post.as_bytes(), false, None).await;
+        assert!(reply.starts_with("HTTP/1.1 404 Not Found"), "{reply}");
+        assert!(reply.ends_with(r#"{"error":"off"}"#), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn test_ask_refuses_another_origin_no_origin_and_other_content() {
+        let body = r#"{"question":"fees"}"#;
+        for (post, expected) in [
+            (
+                ask_post("Origin: https://evil.example\r\n", "application/json", body),
+                "403 Forbidden",
+            ),
+            (ask_post("", "application/json", body), "403 Forbidden"),
+            (ask_post(SAME_ORIGIN, "text/plain", body), "400 Bad Request"),
+        ] {
+            let reply = ask_request(post.as_bytes(), true, None).await;
+            assert!(
+                reply.starts_with(&format!("HTTP/1.1 {expected}")),
+                "{reply}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_ask_refuses_a_large_body_unread() {
+        let post = "POST /ask HTTP/1.1\r\nHost: dash.example\r\nOrigin: https://dash.example\r\nContent-Type: application/json\r\nContent-Length: 5000\r\n\r\n";
+        let reply = ask_request(post.as_bytes(), true, None).await;
+        assert!(
+            reply.starts_with("HTTP/1.1 413 Payload Too Large"),
+            "{reply}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_ask_reads_a_body_sent_after_the_head_and_passes_it_on() {
+        let body = r#"{"question":"worst replay last hour"}"#;
+        let post = ask_post(SAME_ORIGIN, "application/json; charset=utf-8", "");
+        let post = post.replace(
+            "Content-Length: 0",
+            &format!("Content-Length: {}", body.len()),
+        );
+        let reply = ask_request(post.as_bytes(), true, Some(body.as_bytes())).await;
+        assert!(
+            reply.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "{reply}"
+        );
+        assert!(reply.contains("content-type: application/json"), "{reply}");
+        assert!(reply.ends_with(r#"{"error":"busy"}"#), "{reply}");
+        // A question the server cannot read never reaches the call.
+        let post = ask_post(SAME_ORIGIN, "application/json", r#"{"asked":"fees"}"#);
+        let reply = ask_request(post.as_bytes(), true, None).await;
+        assert!(reply.starts_with("HTTP/1.1 400 Bad Request"), "{reply}");
+    }
+
+    #[test]
+    fn test_ask_status_says_whether_a_hosted_model_answers() {
+        let reply = respond(br#"{"topic":"ask","key":"status","id":5}"#, &handles()).unwrap();
+        assert!(reply.contains(r#""hosted":false"#), "{reply}");
+        let config = crate::ask::AskConfig {
+            key: "sk-test".to_string(),
+            model: "claude-opus-5-5".to_string(),
+            daily_requests: 1,
+            daily_tokens: 1,
+            client_header: None,
+        };
+        let handles = Handles {
+            ask: Some(Arc::new(Ask::new(config).unwrap())),
+            ..handles()
+        };
+        let reply = respond(br#"{"topic":"ask","key":"status","id":6}"#, &handles).unwrap();
+        assert!(reply.contains(r#""hosted":true"#), "{reply}");
+        assert!(reply.contains(r#""model":"claude-opus-5-5""#), "{reply}");
+        assert!(!reply.contains("sk-test"), "{reply}");
     }
 
     type Served = (

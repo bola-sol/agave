@@ -1,6 +1,7 @@
 /** One box that takes a request in plain words and answers it with charts from the slot history and
- *  the host's readings, and a figure where one is asked for. The browser's own model picks the series
- *  and the operation; nothing typed leaves the browser. */
+ *  the host's readings, and a figure where one is asked for. A hosted model the owner set up reads the
+ *  request through this dashboard; otherwise the browser's own model picks the series and operation
+ *  and nothing typed leaves the browser. The page works every figure out itself. */
 
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactElement } from "react";
 import {
@@ -42,6 +43,7 @@ import {
   type Operation,
   type ThresholdRead,
 } from "../askFigures";
+import { askHosted, hostedOff, useHosted, type Earlier, type HostedFailure } from "../askHosted";
 import { askModel, useAskModel, type AskModelSnapshot } from "../askModel";
 import {
   earningsLine,
@@ -56,7 +58,7 @@ import {
   type OwnReading,
   type OwnWindow,
 } from "../askOwn";
-import { readTyped, type Reading } from "../askSpec";
+import { readAsLine, readSpec, readTyped, specWindow, type Decline, type Reading } from "../askSpec";
 import { useBalancesHidden } from "../balances";
 import { clockTime, count } from "../format";
 import { heldShortLabel, type BlockHead } from "../produced";
@@ -78,10 +80,13 @@ type Answered =
       operationMillis: number | null;
       /** What else the request was read as asking. */
       reading: Reading;
+      /** The hosted model that read the request, or null for Chrome's. */
+      by: string | null;
     }
   | { kind: "why" }
   | { kind: "none" }
-  | { kind: "failed"; reason: "timeout" | "model" };
+  | { kind: "offtopic" }
+  | { kind: "failed"; reason: "timeout" | "model" | HostedFailure };
 
 /** One series of an answer; `closest` when the request names none of its words. */
 interface Charted {
@@ -93,6 +98,8 @@ interface Item {
   id: number;
   typed: string;
   answer: Answered;
+  /** The hosted model asked, or null for Chrome's. */
+  hosted: string | null;
 }
 
 const EXAMPLES: readonly string[] = [
@@ -105,21 +112,34 @@ const EXAMPLES: readonly string[] = [
 /** Older answers fall off the end. */
 const MAX_ITEMS = 20;
 
+/** Earlier questions a hosted model is shown with a new one. */
+const MAX_EARLIER = 3;
+
+const DECLINED: Record<Decline, Answered> = {
+  not_recorded: { kind: "none" },
+  why: { kind: "why" },
+  unclear: { kind: "failed", reason: "unclear" },
+  off_topic: { kind: "offtopic" },
+};
+
 export function AskPage(): ReactElement {
   const model = useAskModel();
+  const hosted = useHosted();
   const [typed, setTyped] = useState("");
   const [items, setItems] = useState<Item[]>([]);
   const nextId = useRef(1);
   const stop = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const answers = useRef<HTMLDivElement>(null);
+  const earlier = useRef<Earlier[]>([]);
 
-  const ready = model.state === "ready";
+  const nano = model.state === "ready";
+  const ready = hosted !== null || nano;
   useEffect(() => {
-    if (!ready) return;
+    if (!nano || hosted !== null) return;
     askModel.warm();
     askModel.warmFigures();
-  }, [ready]);
+  }, [nano, hosted]);
   useEffect(() => () => stop.current?.abort(), []);
 
   // Until the operation is read too, so the two prompts of one request never queue behind another's.
@@ -128,19 +148,24 @@ export function AskPage(): ReactElement {
   );
   const open = ready && !busy;
 
-  const ask = (text: string): void => {
-    const request = text.trim();
-    if (!request || !open) return;
-    const id = nextId.current;
-    nextId.current += 1;
-    const settle = (answer: Answered | null): void =>
+  /** Puts an answer in place of the request's, or takes the request away for null. */
+  const settleFor =
+    (id: number) =>
+    (answer: Answered | null): void =>
       setItems((held) =>
         answer === null
           ? held.filter((item) => item.id !== id)
           : held.map((item) => (item.id === id ? { ...item, answer } : item)),
       );
+
+  const ask = (text: string): void => {
+    const request = text.trim();
+    if (!request || !open) return;
+    const id = nextId.current;
+    nextId.current += 1;
+    const settle = settleFor(id);
     const add = (answer: Answered): void =>
-      setItems((held) => [{ id, typed: request, answer }, ...held].slice(0, MAX_ITEMS));
+      setItems((held) => [{ id, typed: request, answer, hosted }, ...held].slice(0, MAX_ITEMS));
     setTyped("");
     if (asksWhy(request)) {
       add({ kind: "why" });
@@ -149,6 +174,51 @@ export function AskPage(): ReactElement {
     add({ kind: "asking" });
     const controller = new AbortController();
     stop.current = controller;
+    if (hosted === null) {
+      askNano(request, id, controller);
+      return;
+    }
+    const began = performance.now();
+    void askHosted(request, earlier.current, controller.signal).then((reply) => {
+      if (reply.kind === "stopped") {
+        settle(null);
+        return;
+      }
+      if (reply.kind === "failed") {
+        if (reply.reason === "off") hostedOff();
+        // The owner's allowance is spent for the day: Chrome's model answers where it can.
+        if ((reply.reason === "capped" || reply.reason === "off") && nano) askNano(request, id, controller);
+        else settle({ kind: "failed", reason: reply.reason });
+        return;
+      }
+      if (reply.kind === "decline") {
+        settle(DECLINED[reply.reason]);
+        return;
+      }
+      const { spec } = reply;
+      if (spec.series.length === 0 && !spec.leaderSlots && !spec.earnings) {
+        settle({ kind: "none" });
+        return;
+      }
+      earlier.current = [...earlier.current, { question: request, read_as: readAsLine(spec) }].slice(-MAX_EARLIER);
+      const millis = performance.now() - began;
+      settle({
+        kind: "charts",
+        charts: spec.series.map((series) => ({ series, closest: false })),
+        asked: specWindow(spec),
+        pickedMillis: millis,
+        note: notDrawnNote([], spec.unmatched),
+        operation: spec.operation,
+        operationMillis: millis,
+        reading: readSpec(spec),
+        by: hosted,
+      });
+    });
+  };
+
+  /** Chrome's model picks the series and the operation; the rest is read from the words. */
+  const askNano = (request: string, id: number, controller: AbortController): void => {
+    const settle = settleFor(id);
     const began = performance.now();
     // Asked at once; whichever lands first waits for the other in these.
     let operation: Operation | null | "pending" = "pending";
@@ -180,6 +250,7 @@ export function AskPage(): ReactElement {
           operation,
           operationMillis,
           reading,
+          by: null,
         });
         return;
       }
@@ -194,6 +265,7 @@ export function AskPage(): ReactElement {
           operation,
           operationMillis,
           reading,
+          by: null,
         });
         return;
       }
@@ -226,7 +298,7 @@ export function AskPage(): ReactElement {
     ask(typed);
   };
 
-  if (model.state === "unavailable") {
+  if (model.state === "unavailable" && hosted === null) {
     return (
       <div className="ask">
         <section className="card ask-box">
@@ -242,7 +314,9 @@ export function AskPage(): ReactElement {
       <section className="card ask-box">
         <div className="card-head">
           <h2 className="card-title">Ask</h2>
-          <span className="card-aside">answered by Chrome's built-in model, on this device</span>
+          <span className="card-aside">
+            {hosted === null ? "answered by Chrome's built-in model, on this device" : `answered by ${hosted}; questions are sent to Anthropic`}
+          </span>
         </div>
         <form className="ask-form" onSubmit={submit}>
           <input
@@ -254,7 +328,7 @@ export function AskPage(): ReactElement {
             onChange={(event) => setTyped(event.target.value)}
             placeholder="Ask for a chart or a figure"
             aria-label="Request"
-            maxLength={200}
+            maxLength={hosted === null ? 200 : 300}
           />
           <button type="submit" className="ask-send" disabled={!open || !typed.trim()}>
             Ask
@@ -267,7 +341,7 @@ export function AskPage(): ReactElement {
             </button>
           ))}
         </div>
-        {!ready && <AskDownload model={model} />}
+        {!ready && hosted === null && <AskDownload model={model} />}
       </section>
       <div className="ask-answers" ref={answers}>
         {items.map((item) => (
@@ -325,13 +399,19 @@ function AskDownload({ model }: { model: AskModelSnapshot }): ReactElement | nul
 }
 
 function Answer({ item }: { item: Item }): ReactElement {
-  const { answer, typed } = item;
+  const { answer, typed, hosted } = item;
   if (answer.kind === "charts") return <ScopedAnswer typed={typed} answer={answer} />;
+  const plain =
+    answer.kind === "asking"
+      ? hosted === null
+        ? PLAIN.asking
+        : "Asking the hosted model…"
+      : PLAIN[answer.kind === "failed" ? answer.reason : answer.kind];
   return (
     <section className="card ask-answer">
       <p className="ask-asked">{typed}</p>
       <p className="ask-plain" role="status">
-        {PLAIN[answer.kind === "failed" ? answer.reason : answer.kind]}
+        {plain}
       </p>
       {answer.kind === "none" && (
         <p className="ask-source">
@@ -345,12 +425,21 @@ function Answer({ item }: { item: Item }): ReactElement {
 const RECORDED_SLOTS = recordedList(SLOT_SERIES);
 const RECORDED_HOST = recordedList(HOST_SERIES);
 
-const PLAIN: Record<"asking" | "why" | "none" | "timeout" | "model", string> = {
+const PLAIN: Record<"asking" | "why" | "none" | "offtopic" | "timeout" | "model" | HostedFailure, string> = {
   asking: "Asking Chrome's model…",
   why: "This version draws charts and works out figures; it does not explain causes.",
   none: "Nothing this validator records matches that.",
+  offtopic: "This page answers questions about this validator's records.",
   timeout: "Chrome's model took too long.",
   model: "Chrome's model did not answer.",
+  capped: "The hosted model's allowance for today is spent; it starts again at midnight UTC.",
+  limited: "Too many questions from here for now; try again in a few minutes.",
+  busy: "The hosted model is busy; try again shortly.",
+  off: "The hosted model is no longer available here.",
+  refused: "The hosted model declined to answer that.",
+  unclear: "The hosted model could not tell what to draw; try naming the series.",
+  provider: "The hosted model did not answer.",
+  slow: "The hosted model took too long.",
 };
 
 type Loaded =
@@ -950,8 +1039,9 @@ const OwnChart = memo(function OwnChart({
 });
 
 /** What the model read and how long it took, as the source line says it. */
-function modelLine({ pickedMillis, operation, operationMillis }: ChartsAnswered): string {
+function modelLine({ pickedMillis, operation, operationMillis, by }: ChartsAnswered): string {
   const seconds = (millis: number): string => `${(millis / 1000).toFixed(1)} s`;
+  if (by !== null) return `read by ${by} in ${seconds(pickedMillis)}`;
   if (operation === "pending") return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · reading the operation…`;
   if (operation === null) return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · the operation was not read`;
   return `series and operation read by Chrome's built-in model in ${seconds(Math.max(pickedMillis, operationMillis ?? 0))}`;

@@ -4,6 +4,7 @@
 
 use {
     crate::{
+        ask::Ask,
         collect::{
             Collector, CollectorShared, EpochInfo, FAILED_UNREAD, Replies, system_time_nanos,
         },
@@ -201,6 +202,19 @@ impl DashboardService {
         let allowed_hosts: Arc<[String]> = config.allowed_hosts.clone().into();
         log::info!("dashboard: answering to hosts {:?}", config.allowed_hosts);
 
+        let ask = config.ask.clone().and_then(|ask| match Ask::new(ask) {
+            Ok(ask) => {
+                log::info!(
+                    "dashboard: Ask questions go to {}",
+                    ask.model().unwrap_or("")
+                );
+                Some(Arc::new(ask))
+            }
+            Err(err) => {
+                log::warn!("dashboard: Ask stays on Chrome's model: {err}");
+                None
+            }
+        });
         let server = {
             let handles = server::Handles {
                 publisher: publisher.clone(),
@@ -210,6 +224,7 @@ impl DashboardService {
                 replies: replies.clone(),
                 rewind: rewind.clone(),
                 host: host_history.clone(),
+                ask,
             };
             let exit = exit.clone();
             thread::Builder::new()
@@ -497,6 +512,7 @@ mod tests {
             tip_payment_program_id: None,
             commission_bps: None,
             history_dir: None,
+            ask: None,
         };
         let mut service = DashboardService::start(
             config,
