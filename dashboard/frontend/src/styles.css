@@ -12384,6 +12384,16 @@ body {
   }
 }
 
+/* Heard, not seen: the readout as a screen reader speaks it after an arrow key. */
+.ask-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .ask-readout-hint {
   font-family: var(--sans);
   color: var(--text-faint);
