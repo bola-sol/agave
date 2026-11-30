@@ -12334,6 +12334,67 @@ body {
   vector-effect: non-scaling-stroke;
 }
 
+/* The plot takes the pointer and the arrow keys; a sideways drag on a phone reads, an upright one scrolls. */
+.ask-plot {
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.ask-plot:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.ask-cross {
+  stroke: var(--text-dim);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.ask-dot-picked {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 7;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.ask-bar.is-picked {
+  fill: var(--text-dim);
+}
+
+/* One line held for the readout, so the chart below does not move as values come and go. */
+.ask-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-height: 32px;
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text);
+}
+
+/* Values and link wrap to three lines on a phone; held, so a tap does not move the chart under it. */
+@media (max-width: 700px) {
+  .ask-readout {
+    min-height: 48px;
+  }
+}
+
+.ask-readout-hint {
+  font-family: var(--sans);
+  color: var(--text-faint);
+}
+
+.ask-readout-link {
+  color: var(--text-dim);
+  text-decoration: underline dotted;
+  white-space: nowrap;
+}
+
 .ask-trend {
   stroke: var(--text);
   stroke-width: 1.5;
