@@ -5,6 +5,7 @@
 
 pub mod admin_socket;
 pub mod ask;
+pub mod ask_tools;
 pub mod bank_view;
 pub mod blocks;
 pub mod catch_up;
