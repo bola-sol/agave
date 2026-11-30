@@ -1175,6 +1175,7 @@ interface ChartPick {
     onPointerMove: (event: PointerEvent<HTMLDivElement>) => void;
     onPointerUp: (event: PointerEvent<HTMLDivElement>) => void;
     onPointerLeave: (event: PointerEvent<HTMLDivElement>) => void;
+    onPointerCancel: (event: PointerEvent<HTMLDivElement>) => void;
     onClick: (event: MouseEvent<HTMLDivElement>) => void;
     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
   };
@@ -1197,7 +1198,7 @@ function useChartPick(
     if (!drawing || drawing.width === 0 || drawing.height === 0) return null;
     return at((event.clientX - drawing.left) / drawing.width, (event.clientY - drawing.top) / drawing.height, drawing);
   };
-  const byPointer = (event: PointerEvent<HTMLDivElement>): PickedBy => (event.pointerType === "touch" ? "touch" : "mouse");
+  const byPointer = (event: PointerEvent<HTMLDivElement>): PickedBy => (event.pointerType === "mouse" ? "mouse" : "touch");
   const step = (next: (held: number | null) => number | null): void =>
     setPick((held) => ({ index: next(held.index), by: "keys" }));
   return {
@@ -1209,18 +1210,20 @@ function useChartPick(
       "aria-label": `${label}; the arrow keys step through the points`,
       onPointerDown: (event) => {
         pressedBy.current = event.pointerType;
-        if (event.pointerType !== "touch") setPick({ index: place(event), by: "mouse" });
+        if (event.pointerType === "mouse") setPick({ index: place(event), by: "mouse" });
       },
       onPointerMove: (event) => {
         // A touch moving sideways reads along the chart; one moving upright scrolls and is cancelled.
         if (event.pointerType === "mouse" || event.buttons !== 0) setPick({ index: place(event), by: byPointer(event) });
       },
       onPointerUp: (event) => {
-        if (event.pointerType === "touch") setPick({ index: place(event), by: "touch" });
+        if (event.pointerType !== "mouse") setPick({ index: place(event), by: "touch" });
       },
       onPointerLeave: (event) => {
         if (event.pointerType === "mouse") setPick({ index: null, by: null });
       },
+      // An upright drag is a scroll the browser takes over, which leaves no pick.
+      onPointerCancel: () => setPick({ index: null, by: null }),
       onClick: (event) => {
         if (pressedBy.current !== "mouse" || !plainClick(event) || !open) return;
         const index = place(event);
@@ -1263,7 +1266,10 @@ function Readout({
 }): ReactElement {
   // Spoken only when the keys pick, not once per pixel of a pointer; a mouse opens a block by clicking.
   return (
-    <div className="ask-readout" aria-live={by === "keys" ? "polite" : "off"}>
+    <div className="ask-readout">
+      <span className="ask-spoken" aria-live="polite">
+        {by === "keys" && parts ? parts.join(", ") : ""}
+      </span>
       {parts ? (
         <>
           <span className="ask-readout-values">{parts.join(" · ")}</span>
