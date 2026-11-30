@@ -596,6 +596,43 @@ impl<E: MetricEvent> MetricPoint for E {
     }
 }
 
+/// Calls `$callback!` with every stream field of `EventInput`.
+macro_rules! each_stream {
+    ($callback:ident) => {
+        $callback!(
+            slot_events,
+            bank_frozen,
+            slot_stats,
+            shred_fetch,
+            vote_accounts,
+            schedule,
+            node,
+            progress,
+            wait,
+            status,
+            epoch,
+            ledger,
+            blocks,
+            own_blocks,
+            admitted,
+            history,
+            outcomes,
+            versions,
+            peers,
+            info,
+            finalization,
+            metric_slot,
+            metric_leader,
+            metric_votor,
+            metric_tpu,
+            metric_net,
+            metric_accounts,
+            metric_gossip,
+            metric_once
+        )
+    };
+}
+
 /// Every subscription, feeding the mirror.
 pub struct EventInput {
     dir: PathBuf,
@@ -896,6 +933,16 @@ impl EventInput {
         }
     }
 
+    /// The name of every stream read here.
+    pub fn stream_names(&self) -> Vec<&str> {
+        macro_rules! names {
+            ($($stream:ident),*) => {
+                vec![$(self.$stream.name()),*]
+            };
+        }
+        each_stream!(names)
+    }
+
     /// One line per stream for the log.
     pub fn report(&self) -> String {
         let mut out = String::new();
@@ -926,37 +973,7 @@ impl EventInput {
                 );
             )*};
         }
-        lines!(
-            slot_events,
-            bank_frozen,
-            slot_stats,
-            shred_fetch,
-            vote_accounts,
-            schedule,
-            node,
-            progress,
-            wait,
-            status,
-            epoch,
-            ledger,
-            blocks,
-            own_blocks,
-            admitted,
-            history,
-            outcomes,
-            versions,
-            peers,
-            info,
-            finalization,
-            metric_slot,
-            metric_leader,
-            metric_votor,
-            metric_tpu,
-            metric_net,
-            metric_accounts,
-            metric_gossip,
-            metric_once
-        );
+        each_stream!(lines);
         let _ = writeln!(
             out,
             "events: slots begun {}, finished {} ({} failed), removed {}, newest finished {}, \
@@ -1024,6 +1041,17 @@ pub(crate) mod tests_support {
             pending_delegator_rewards: 0,
         }
     }
+}
+
+/// A validator stream filter that turns on `names`, each a name prefix.
+pub fn event_filter(names: &[&str]) -> String {
+    let mut filter = String::from("off");
+    for name in names {
+        filter.push(',');
+        filter.push_str(name);
+        filter.push_str("=on");
+    }
+    filter
 }
 
 #[cfg(test)]
@@ -1319,5 +1347,28 @@ mod tests {
             vec![4, 5, 6]
         );
         assert!(set.pending.is_empty());
+    }
+
+    #[test]
+    fn test_the_filter_turns_on_every_stream_read() {
+        assert_eq!(event_filter(&["a.b", "c.d"]), "off,a.b=on,c.d=on");
+        let mirror = Arc::new(Mirror::new(Arc::new(std::sync::RwLock::new(
+            solana_core::validator::ValidatorStartProgress::Initializing,
+        ))));
+        let input = EventInput::new(PathBuf::new(), mirror, Arc::new(MetricsTap::default()));
+        let names = input.stream_names();
+        assert_eq!(names.len(), 29);
+        assert_eq!(
+            names.iter().collect::<std::collections::HashSet<_>>().len(),
+            29
+        );
+        let filter = event_filter(&names);
+        assert!(filter.contains(",tvu.shred_fetch=on"));
+        assert!(filter.contains(",node.supermajority_wait=on"));
+        assert!(
+            filter
+                .parse::<agave_event_system::stream_policy::StreamPolicy>()
+                .is_ok()
+        );
     }
 }

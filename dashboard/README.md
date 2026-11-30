@@ -4,20 +4,24 @@ A web dashboard for `agave-validator`, run as its own process on the validator's
 box and fed by the validator's event streams.
 
 ```bash
-export AGAVE_EVENTS='off,replay.=on,bank.=on,tvu.shred_fetch=on,node.=on,metric.=on,ledger.=on,gossip.=on'
 agave-validator --ledger <LEDGER> ...
 cargo build --release -p agave-dashboard --features agave-unstable-api --bin agave-dashboard
 agave-dashboard --ledger <LEDGER>
 ```
 
-Then open <http://127.0.0.1:10999>. The validator publishes the streams the
-filter turns on; it reads the filter only from `AGAVE_EVENTS` at start, so
-export it in the validator's start script or run `agave-validator set-event-filter`
-after each restart. `agave-dashboard` reads the queues under `<LEDGER>/events`
-and, before the validator's event system exists, the start phase from its admin
-socket. When the validator restarts, the dashboard starts itself again. If the
-validator runs with file capabilities, its queues need root to open. The SPA is
-embedded in the `agave-dashboard` binary.
+Then open <http://127.0.0.1:10999>. The validator publishes only the streams its
+filter turns on, and starts with them all off unless `AGAVE_EVENTS` is exported.
+Once the validator is running, `agave-dashboard` replaces the filter through
+`<LEDGER>/admin.rpc` with one that turns on the streams it reads, so it needs
+write access to that socket. This replaces any filter set before, including one
+another subscriber relies on; `--no-event-filter` leaves the filter alone. The
+validator refuses the call until its start completes, so the supermajority wait
+is published only when `AGAVE_EVENTS` turns `node.supermajority_wait` on at
+start. `agave-dashboard` reads the queues under `<LEDGER>/events` and, until the
+validator's start progress events arrive, the start phase from its admin socket.
+When the validator restarts, the dashboard starts itself again and sets the
+filter again. If the validator runs with file capabilities, its queues need root
+to open. The SPA is embedded in the `agave-dashboard` binary.
 
 ## Exposing it
 
