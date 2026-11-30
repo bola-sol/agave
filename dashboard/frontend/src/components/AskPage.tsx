@@ -3,7 +3,19 @@
  *  request through this dashboard; otherwise the browser's own model picks the series and operation
  *  and nothing typed leaves the browser. The page works every figure out itself. */
 
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactElement } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactElement,
+} from "react";
 import {
   amount,
   asksWhy,
@@ -36,6 +48,7 @@ import {
 } from "../ask";
 import {
   answerFigure,
+  lasting,
   readAs,
   shareFigure,
   sharePair,
@@ -79,7 +92,9 @@ import {
 import { readAsLine, readSpec, readTyped, specWindow, type Decline, type Reading } from "../askSpec";
 import { useBalancesHidden } from "../balances";
 import { clockTime, count } from "../format";
+import { barIndex, nearestIndex, nearestPoint, stepIndex } from "../askPick";
 import { heldShortLabel, type BlockHead } from "../produced";
+import { HOME, openAddress, plainClick, routeAddress, slotAddress } from "../route";
 import type { Store } from "../store";
 import type { EpochEarnings, LeaderSlotCounts, TipRates } from "../types";
 import { useRequests } from "../useStore";
@@ -1082,9 +1097,26 @@ const OwnChart = memo(function OwnChart({
   // Bars under three units wide touch; a gap there would only thin them.
   const gap = slot > 3 ? Math.min(2, slot / 4) : 0;
   const y = (value: number): number => HEIGHT - (Math.max(0, value) / top) * HEIGHT;
+  const every = useMemo(() => readings.map(() => 1), [readings]);
+  const { picked, plot } = useChartPick(
+    (fx) => barIndex(fx, readings.length),
+    every,
+    (index) => routeAddress({ ...HOME, page: "slots", slot: readings[index].slot }),
+  );
+  const at = picked === null ? null : readings[picked];
   return (
     <div className="ask-chart">
-      <div className="ask-plot">
+      <Readout
+        parts={
+          at && [
+            `slot ${count(at.slot)}`,
+            ...(at.time === null ? [] : [clockTime(at.time)]),
+            `${ownAmount(at.value, unit)}${unit ? ` ${unit}` : ""}`,
+          ]
+        }
+        link={at && { href: routeAddress({ ...HOME, page: "slots", slot: at.slot }), label: "Slot details" }}
+      />
+      <div className="ask-plot" {...plot}>
         {[top, top / 2, 0].map((tick) => (
           <span key={tick} className="ask-tick" style={{ top: `${(1 - tick / top) * 100}%` }}>
             {ownAmount(tick, unit)}
@@ -1096,7 +1128,7 @@ const OwnChart = memo(function OwnChart({
           {readings.map((reading, index) => (
             <rect
               key={reading.slot}
-              className="ask-bar"
+              className={`ask-bar${index === picked ? " is-picked" : ""}`}
               x={index * slot + gap / 2}
               y={y(reading.value)}
               width={slot - gap}
@@ -1105,6 +1137,9 @@ const OwnChart = memo(function OwnChart({
           ))}
           <line className="ask-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
           {shown !== undefined && <line className="ask-threshold" x1={0} x2={WIDTH} y1={y(shown)} y2={y(shown)} />}
+          {picked !== null && (
+            <line className="ask-cross" x1={(picked + 0.5) * slot} x2={(picked + 0.5) * slot} y1={0} y2={HEIGHT} />
+          )}
         </svg>
         {shown !== undefined && (
           <span className="ask-threshold-label" aria-hidden="true" style={{ top: `${(y(shown) / HEIGHT) * 100}%` }}>
@@ -1120,6 +1155,97 @@ const OwnChart = memo(function OwnChart({
   );
 });
 
+/** A point a chart picks, by pointer, touch or arrow keys, and what to spread on its plot. */
+interface ChartPick {
+  picked: number | null;
+  plot: {
+    tabIndex: number;
+    onPointerDown: (event: PointerEvent<HTMLDivElement>) => void;
+    onPointerMove: (event: PointerEvent<HTMLDivElement>) => void;
+    onPointerLeave: (event: PointerEvent<HTMLDivElement>) => void;
+    onClick: (event: MouseEvent<HTMLDivElement>) => void;
+    onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+  };
+}
+
+/** Tracks the point picked on a plot. `at` turns a place on the plot, as fractions of the drawing,
+ *  into a point; `values` sets the order the arrow keys step in, skipping nulls; `open` gives the
+ *  address a click or Enter goes to. A touch keeps its point once lifted, so its link can be tapped. */
+function useChartPick(
+  at: (fx: number, fy: number, size: { width: number; height: number }) => number | null,
+  values: readonly (number | null)[],
+  open?: (index: number) => string | null,
+): ChartPick {
+  const [picked, setPicked] = useState<number | null>(null);
+  const place = (event: PointerEvent<HTMLDivElement> | MouseEvent<HTMLDivElement>): number | null => {
+    const drawing = event.currentTarget.querySelector("svg")?.getBoundingClientRect();
+    if (!drawing || drawing.width === 0 || drawing.height === 0) return null;
+    return at((event.clientX - drawing.left) / drawing.width, (event.clientY - drawing.top) / drawing.height, drawing);
+  };
+  return {
+    picked,
+    plot: {
+      tabIndex: 0,
+      onPointerDown: (event) => setPicked(place(event)),
+      onPointerMove: (event) => {
+        if (event.pointerType === "mouse" || event.buttons !== 0) setPicked(place(event));
+      },
+      onPointerLeave: (event) => {
+        if (event.pointerType === "mouse") setPicked(null);
+      },
+      onClick: (event) => {
+        const index = place(event);
+        const address = index === null || !open ? null : open(index);
+        if (!address || !plainClick(event) || (event.nativeEvent as globalThis.PointerEvent).pointerType === "touch") return;
+        openAddress(address);
+      },
+      onKeyDown: (event) => {
+        const steps: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1, PageDown: 10, PageUp: -10 };
+        if (event.key in steps) {
+          event.preventDefault();
+          setPicked((held) => stepIndex(held, steps[event.key], values));
+        } else if (event.key === "Home" || event.key === "End") {
+          event.preventDefault();
+          setPicked(stepIndex(null, event.key === "Home" ? 1 : -1, values));
+        } else if (event.key === "Escape") {
+          setPicked(null);
+        } else if (event.key === "Enter" && picked !== null && open) {
+          const address = open(picked);
+          if (address) openAddress(address);
+        }
+      },
+    },
+  };
+}
+
+/** The values at the picked point, above its chart, with a link where the point is a block. */
+function Readout({ parts, link }: { parts: readonly string[] | null; link: { href: string; label: string } | null }): ReactElement {
+  return (
+    <div className="ask-readout" aria-live="polite">
+      {parts ? (
+        <>
+          <span className="ask-readout-values">{parts.join(" · ")}</span>
+          {link && (
+            <a
+              className="ask-readout-link"
+              href={link.href}
+              onClick={(event) => {
+                if (!plainClick(event)) return;
+                event.preventDefault();
+                openAddress(link.href);
+              }}
+            >
+              {link.label} →
+            </a>
+          )}
+        </>
+      ) : (
+        <span className="ask-readout-hint">Point at or touch the chart to read it</span>
+      )}
+    </div>
+  );
+}
+
 /** A comparison of two series worked out over the window's pairs. */
 interface Related {
   x: Series;
@@ -1134,6 +1260,8 @@ interface Related {
   worked: Worked;
   /** The series as their figures name them, where they differ from the labels. */
   names?: { x: string; y: string };
+  /** The pairs are our blocks, whose slots have their own pages. */
+  ours: boolean;
 }
 
 /** The pairs on two axes, with the figures worked out over those inside both. */
@@ -1148,7 +1276,7 @@ function relateOf(pairs: Pair[], x: Series, y: Series, by: PairedBy, window: str
     !("unfit" in worked) && counted.slope !== null && counted.intercept !== null
       ? { slope: counted.slope, intercept: counted.intercept }
       : null;
-  return { x, y, by, pairs, xAxis, yAxis, outside, trend, worked, names };
+  return { x, y, by, pairs, xAxis, yAxis, outside, trend, worked, names, ours };
 }
 
 /** The two series against each other: what was compared, the figure, and a dot per block or step. */
@@ -1168,6 +1296,7 @@ function RelatePanel({ related }: { related: Related }): ReactElement {
         <Scatter
           related={related}
           xName={xName}
+          yName={inSentence(names?.y ?? y.label)}
           xUnit={by === "block" ? blockUnit(x) : x.unit}
           yUnit={by === "block" ? blockUnit(y) : y.unit}
         />
@@ -1182,15 +1311,30 @@ const MAX_DOTS = 4000;
 const Scatter = memo(function Scatter({
   related,
   xName,
+  yName,
   xUnit,
   yUnit,
 }: {
   related: Related;
   xName: string;
+  yName: string;
   xUnit: string;
   yUnit: string;
 }): ReactElement {
-  const { pairs, xAxis, yAxis, outside, trend, by } = related;
+  const { pairs, xAxis, yAxis, outside, trend, by, ours } = related;
+  const points = useMemo(
+    () => pairs.map((pair) => ({ x: along(pair.x, xAxis), y: 1 - along(pair.y, yAxis) })),
+    [pairs, xAxis, yAxis],
+  );
+  const every = useMemo(() => pairs.map(() => 1), [pairs]);
+  const addressOf = (pair: Pair): string | null =>
+    pair.slot === undefined ? null : ours ? routeAddress({ ...HOME, page: "slots", slot: pair.slot }) : slotAddress(pair.slot);
+  const { picked, plot } = useChartPick((fx, fy, size) => nearestPoint(fx, fy, points, size), every, (index) =>
+    addressOf(pairs[index]),
+  );
+  const at = picked === null ? null : pairs[picked];
+  // Two readings in one unit, as fees against priority fees, are told apart by name.
+  const sameMeasure = measureOf(xUnit) !== null && measureOf(xUnit) === measureOf(yUnit);
   const stride = Math.max(1, Math.ceil(pairs.length / MAX_DOTS));
   const cx = (value: number): number => along(value, xAxis) * WIDTH;
   const cy = (value: number): number => HEIGHT - along(value, yAxis) * HEIGHT;
@@ -1208,7 +1352,17 @@ const Scatter = memo(function Scatter({
   const things = by === "block" ? "blocks" : "steps";
   return (
     <div className="ask-chart">
-      <div className="ask-plot">
+      <Readout
+        parts={
+          at && [
+            at.slot !== undefined ? `slot ${count(at.slot)}` : at.time !== undefined ? clockTime(at.time) : "",
+            readingOf(at.x, xUnit, xName, sameMeasure),
+            readingOf(at.y, yUnit, yName, sameMeasure),
+          ].filter(Boolean)
+        }
+        link={at && at.slot !== undefined ? { href: addressOf(at) ?? "", label: ours ? "Slot details" : "In the schedule" } : null}
+      />
+      <div className="ask-plot" {...plot}>
         {[yAxis.top, middleY, yAxis.low].map((tick) => (
           <span key={tick} className="ask-tick" style={{ top: `${((yAxis.top - tick) / (yAxis.top - yAxis.low)) * 100}%` }}>
             {amount(tick, yUnit)}
@@ -1220,6 +1374,7 @@ const Scatter = memo(function Scatter({
           <line className="ask-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
           <path className="ask-dots" d={dots} />
           {segment && <line className="ask-trend" x1={cx(segment.x1)} x2={cx(segment.x2)} y1={cy(segment.y1)} y2={cy(segment.y2)} />}
+          {at && <path className="ask-dot-picked" d={`M${cx(at.x).toFixed(1)} ${cy(at.y).toFixed(1)}h0`} />}
         </svg>
       </div>
       <div className="ask-x" aria-hidden="true">
@@ -1242,6 +1397,13 @@ const Scatter = memo(function Scatter({
     </div>
   );
 });
+
+/** One reading for a readout: "12 ms", or "492 transactions" where the unit is a bare count. */
+function readingOf(value: number, unit: string, name: string, named: boolean): string {
+  const measure = measureOf(unit);
+  if (measure === null) return `${amount(value, unit)} ${name}`;
+  return named ? `${name} ${amount(value, unit)} ${measure}` : `${amount(value, unit)} ${measure}`;
+}
 
 /** Where a value sits along an axis, from nought to one, held to its ends. */
 function along(value: number, axis: Axis): number {
@@ -1381,9 +1543,27 @@ const Chart = memo(function Chart({ bins, mark, unit }: { bins: Bins; mark?: Mar
   const step = bins.values.length > 1 ? WIDTH / (bins.values.length - 1) : 0;
   const x = (time: number): number => Math.min(WIDTH, Math.max(0, ((time - bins.from) / bins.binMillis) * step));
   const y = (value: number): number => HEIGHT - (value / top) * HEIGHT;
+  const { picked, plot } = useChartPick((fx) => nearestIndex(fx, bins.values), bins.values);
+  const value = picked === null ? null : bins.values[picked];
+  const time = picked === null ? 0 : bins.from + picked * bins.binMillis;
+  const peak = picked === null ? null : (bins.peaks?.[picked] ?? null);
+  const span = picked === null ? undefined : mark?.spans.find((held) => time >= held.start && time < held.end);
   return (
     <div className="ask-chart">
-      <div className="ask-plot">
+      <Readout
+        parts={
+          value === null || value === undefined
+            ? null
+            : [
+                clockTime(time),
+                `${amount(value, unit)}${unit ? ` ${unit}` : ""}`,
+                ...(peak !== null && peak !== value ? [`peak ${amount(peak, unit)}`] : []),
+                ...(span ? [`in a span from ${clockTime(span.start)} to ${clockTime(span.end)}, ${lasting(span.end - span.start)}`] : []),
+              ]
+        }
+        link={null}
+      />
+      <div className="ask-plot" {...plot}>
         {[top, top / 2, 0].map((tick) => (
           <span key={tick} className="ask-tick" style={{ top: `${(1 - tick / top) * 100}%` }}>
             {amount(tick, unit)}
@@ -1393,19 +1573,25 @@ const Chart = memo(function Chart({ bins, mark, unit }: { bins: Bins; mark?: Mar
           <line className="ask-grid" x1={0} x2={WIDTH} y1={0.5} y2={0.5} />
           <line className="ask-grid" x1={0} x2={WIDTH} y1={HEIGHT / 2} y2={HEIGHT / 2} />
           <line className="ask-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
-          {mark?.spans.map((span) => (
+          {mark?.spans.map((held) => (
             <rect
-              key={span.start}
+              key={held.start}
               className="ask-span"
-              x={Math.min(x(span.start), WIDTH - 1)}
+              x={Math.min(x(held.start), WIDTH - 1)}
               y={0}
-              width={Math.max(1, x(span.end) - x(span.start))}
+              width={Math.max(1, x(held.end) - x(held.start))}
               height={HEIGHT}
             />
           ))}
           <path className="ask-area" d={area} />
           <path className="ask-line" d={line} />
           {shown && <line className="ask-threshold" x1={0} x2={WIDTH} y1={y(shown.threshold)} y2={y(shown.threshold)} />}
+          {picked !== null && value != null && (
+            <>
+              <line className="ask-cross" x1={picked * step} x2={picked * step} y1={0} y2={HEIGHT} />
+              <path className="ask-dot-picked" d={`M${(picked * step).toFixed(1)} ${y(value).toFixed(1)}h0`} />
+            </>
+          )}
         </svg>
         {shown && (
           <span className="ask-threshold-label" aria-hidden="true" style={{ top: `${(y(shown.threshold) / HEIGHT) * 100}%` }}>

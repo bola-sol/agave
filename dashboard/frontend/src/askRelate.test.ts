@@ -124,8 +124,8 @@ describe("pairs", () => {
     const replay = slot("replay");
     const rows = [row(1000, 80, 1500), row(2000, 90, 2500), row(9000, 70, 100)].map((wire, index) => [wire[8], wire, index] as const);
     expect(blockPairs(rows, transactions, replay, 0, 5000)).toEqual([
-      { x: 80, y: 1.5 },
-      { x: 90, y: 2.5 },
+      { x: 80, y: 1.5, slot: 0, time: 1000 },
+      { x: 90, y: 2.5, slot: 1, time: 2000 },
     ]);
   });
 
@@ -169,7 +169,7 @@ describe("pairs", () => {
       { slot: 1, time: 0, value: 10 },
       { slot: 2, time: 0, value: 20 },
     ];
-    expect(ownPairs(x, [{ slot: 2, time: 0, value: 0.5 }])).toEqual([{ x: 20, y: 0.5 }]);
+    expect(ownPairs(x, [{ slot: 2, time: 0, value: 0.5 }])).toEqual([{ x: 20, y: 0.5, slot: 2, time: 0 }]);
   });
 });
 
