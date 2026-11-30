@@ -9,7 +9,8 @@ describe("nearestIndex", () => {
     expect(nearestIndex(0.25, values)).toBe(1);
     expect(nearestIndex(0.5, values)).toBe(1);
     expect(nearestIndex(0.7, values)).toBe(4);
-    expect(nearestIndex(-3, values)).toBe(0);
+    expect(nearestIndex(-0.1, values)).toBeNull();
+    expect(nearestIndex(1.1, values)).toBeNull();
     expect(nearestIndex(0.5, [null, null])).toBeNull();
     expect(nearestIndex(0.5, [])).toBeNull();
   });
@@ -20,6 +21,8 @@ describe("barIndex", () => {
     expect(barIndex(0, 4)).toBe(0);
     expect(barIndex(0.49, 4)).toBe(1);
     expect(barIndex(1, 4)).toBe(3);
+    expect(barIndex(-0.05, 4)).toBeNull();
+    expect(barIndex(1.05, 4)).toBeNull();
     expect(barIndex(0.5, 0)).toBeNull();
   });
 });
