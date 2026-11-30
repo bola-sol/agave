@@ -1,7 +1,9 @@
-/** Questions sent through this dashboard to the hosted model its owner set up. The server builds
- *  the model's request and hands back only the tool call, which the page checks and runs. */
+/** Questions sent to a hosted model: through this dashboard with its owner's key, where the server
+ *  builds the request and hands back only the tool call, or from this browser with the viewer's own
+ *  key. Either way the page checks the call and runs it. */
 
 import { useEffect, useSyncExternalStore } from "react";
+import type { Provider } from "./askProvider";
 import { readCall, type Called } from "./askSpec";
 import type { Store } from "./store";
 import { useRequests } from "./useStore";
@@ -9,9 +11,20 @@ import { useRequests } from "./useStore";
 export interface HostedStatus {
   hosted: boolean;
   model: string | null;
+  /** The owner lets viewers give their own key. */
+  viewerKeys: boolean;
 }
 
-export type HostedFailure = "capped" | "limited" | "busy" | "off" | "refused" | "unclear" | "provider" | "slow";
+export type HostedFailure =
+  | "capped"
+  | "limited"
+  | "busy"
+  | "off"
+  | "refused"
+  | "unclear"
+  | "provider"
+  | "slow"
+  | "badkey";
 
 export type HostedReply = Called | { kind: "failed"; reason: HostedFailure } | { kind: "stopped" };
 
@@ -41,12 +54,13 @@ const ERRORS: Readonly<Record<string, HostedFailure>> = {
   off: "off",
 };
 
-/** One question; never throws. */
-export async function askHosted(
-  question: string,
-  earlier: readonly Earlier[],
+/** One request with the page's wait and the viewer's stop, read by `read`; never throws. */
+async function timed(
+  send: typeof fetch,
+  url: string,
+  init: RequestInit,
   stop: AbortSignal,
-  send: typeof fetch = fetch,
+  read: (status: number, body: unknown) => HostedReply,
 ): Promise<HostedReply> {
   const controller = new AbortController();
   let slow = false;
@@ -58,19 +72,9 @@ export async function askHosted(
   stop.addEventListener("abort", halt, { once: true });
   try {
     if (stop.aborted) return { kind: "stopped" };
-    const response = await send("/ask", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ question, earlier }),
-      signal: controller.signal,
-    });
+    const response = await send(url, { ...init, signal: controller.signal });
     const body: unknown = await response.json().catch(() => null);
-    const fields = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
-    if (!response.ok) {
-      return { kind: "failed", reason: (typeof fields.error === "string" && ERRORS[fields.error]) || "provider" };
-    }
-    if (fields.stop === "refusal") return { kind: "failed", reason: "refused" };
-    return readCall(fields.call) ?? { kind: "failed", reason: "unclear" };
+    return read(response.status, body);
   } catch {
     if (stop.aborted) return { kind: "stopped" };
     return { kind: "failed", reason: slow ? "slow" : "busy" };
@@ -78,6 +82,42 @@ export async function askHosted(
     clearTimeout(timer);
     stop.removeEventListener("abort", halt);
   }
+}
+
+/** One question through this dashboard, on the owner's key. */
+export function askHosted(
+  question: string,
+  earlier: readonly Earlier[],
+  stop: AbortSignal,
+  send: typeof fetch = fetch,
+): Promise<HostedReply> {
+  const init = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ question, earlier }),
+  };
+  return timed(send, "/ask", init, stop, (code, body) => {
+    const fields = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+    if (code < 200 || code >= 300) {
+      return { kind: "failed", reason: (typeof fields.error === "string" && ERRORS[fields.error]) || "provider" };
+    }
+    if (fields.stop === "refusal") return { kind: "failed", reason: "refused" };
+    return readCall(fields.call) ?? { kind: "failed", reason: "unclear" };
+  });
+}
+
+/** One question from this browser straight to the provider, on the viewer's own key. */
+export function askWithKey(
+  provider: Provider,
+  question: string,
+  earlier: readonly Earlier[],
+  key: string,
+  model: string,
+  stop: AbortSignal,
+  send: typeof fetch = fetch,
+): Promise<HostedReply> {
+  const { url, init } = provider.request(question, earlier, key, model);
+  return timed(send, url, init, stop, provider.read);
 }
 
 /** Whether the server holds a key for a hosted model, asked once a connection opens. */
@@ -103,7 +143,9 @@ function ask(live: Store): void {
   live
     .request("ask.status", {})
     .then((reply) => {
-      if (reply && typeof reply.hosted === "boolean") publish({ hosted: reply.hosted, model: reply.model ?? null });
+      if (reply && typeof reply.hosted === "boolean") {
+        publish({ hosted: reply.hosted, model: reply.model ?? null, viewerKeys: reply.viewer_keys === true });
+      }
     })
     .catch(() => undefined)
     .finally(() => {
@@ -113,16 +155,26 @@ function ask(live: Store): void {
 
 /** Turns the hosted model off for this page once the server says its key was refused. */
 export function hostedOff(): void {
-  publish({ hosted: false, model: null });
+  publish({ hosted: false, model: null, viewerKeys: status?.viewerKeys ?? false });
 }
 
-/** The hosted model's name where the owner set one up, or null. */
-export function useHosted(): string | null {
+/** What the server says of hosted models, asked once a connection opens; null until it answers. */
+function useStatus(): HostedStatus | null {
   const live = useRequests();
   const open = useSyncExternalStore(live.subscribe, () => live.getConnection() === "open");
   useEffect(() => {
     if (open) ask(live);
   }, [open, live]);
-  const held = useSyncExternalStore(subscribe, getStatus, getStatus);
+  return useSyncExternalStore(subscribe, getStatus, getStatus);
+}
+
+/** The hosted model's name where the owner set one up, or null. */
+export function useHosted(): string | null {
+  const held = useStatus();
   return held?.hosted ? held.model : null;
+}
+
+/** Whether the owner lets viewers give their own key. */
+export function useViewerKeysAllowed(): boolean {
+  return useStatus()?.viewerKeys === true;
 }

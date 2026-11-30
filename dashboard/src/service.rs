@@ -225,6 +225,7 @@ impl DashboardService {
                 rewind: rewind.clone(),
                 host: host_history.clone(),
                 ask,
+                viewer_keys: config.ask_viewer_keys,
             };
             let exit = exit.clone();
             thread::Builder::new()
@@ -513,6 +514,7 @@ mod tests {
             commission_bps: None,
             history_dir: None,
             ask: None,
+            ask_viewer_keys: false,
         };
         let mut service = DashboardService::start(
             config,
