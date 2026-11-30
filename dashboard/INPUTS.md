@@ -176,10 +176,10 @@ A page can ask for data that is too large or too rare to push. Each answer comes
 | `produced.detail` | Our blocks in a range of up to 64 slots, with their turns, waterfalls and costs; for a single slot, who paid the most in it |
 | `rewind.range` | With `--history-dir`, the recorded segments' start, end and block count |
 | `rewind.read` | One recorded block of up to 768 KB: the messages the feed published, with when each went out. Two decoded at a time, on blocking threads. |
-| `ask.status` | Whether the dashboard was given a key for a hosted model, and the model's name |
+| `ask.status` | Whether the dashboard was given a key for a hosted model, the model's name, and whether viewers may give their own key |
 | `cluster.charts` | The Cluster page: Transactions, CU Used, Slot Time, Notarized Stake and Fast Finalization in up to 120 bins from catching up to now, each at least three 20-slot runs wide, the epoch's skips, and stake by client and by country. Gathered on a page's first ask and every fifteen seconds while it keeps asking; charts held from an earlier viewing are not served. |
 
-With `--ask-key-file`, the Ask page also posts each question, and up to three earlier ones with how they were read, to `/ask`. The dashboard sends them to Anthropic's API with a fixed prompt and tools and answers with the model's tool call alone. This is the one route that sends a viewer's words out of the box. The page then reads the same requests as above to work out what the call asks for.
+With `--ask-key-file`, the Ask page also posts each question, and up to three earlier ones with how they were read, to `/ask`. The dashboard sends them to Anthropic's API with a fixed prompt and tools and answers with the model's tool call alone. This is the one route that sends a viewer's words out of the box. With `--ask-viewer-keys`, a viewer may instead give their own Anthropic key, and their browser sends the question to Anthropic directly; nothing of it reaches the dashboard. The page then reads the same requests as above to work out what the call asks for.
 
 ## The host
 
