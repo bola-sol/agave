@@ -21,6 +21,10 @@ import type { WireRow } from "./slotHistory";
 export interface Pair {
   x: number;
   y: number;
+  /** The block's slot, where a pair is one block. */
+  slot?: number;
+  /** When the block began or the step starts. */
+  time?: number;
 }
 
 /** What a pair stands for: one block, or one span of host readings. */
@@ -41,11 +45,11 @@ export function blockPairs(
   to: number,
 ): Pair[] {
   const pairs: Pair[] = [];
-  for (const [time, row] of rows) {
+  for (const [time, row, slot] of rows) {
     if (time < from || time >= to) continue;
     const across = x.read(row);
     const up = y.read(row);
-    if (across !== null && up !== null) pairs.push({ x: across, y: up });
+    if (across !== null && up !== null) pairs.push({ x: across, y: up, slot, time });
   }
   return pairs;
 }
@@ -75,7 +79,7 @@ export function stepPairs(
   for (let index = 0; index < Math.min(across.length, up.length); index += 1) {
     const a = across[index];
     const b = up[index];
-    if (a !== null && b !== null) pairs.push({ x: a, y: b });
+    if (a !== null && b !== null) pairs.push({ x: a, y: b, time: range.from + index * range.step_ms });
   }
   return pairs;
 }
@@ -85,7 +89,7 @@ export function ownPairs(x: readonly OwnReading[], y: readonly OwnReading[]): Pa
   const ups = new Map(y.map((reading) => [reading.slot, reading.value]));
   return x.flatMap((reading) => {
     const up = ups.get(reading.slot);
-    return up === undefined ? [] : [{ x: reading.value, y: up }];
+    return up === undefined ? [] : [{ x: reading.value, y: up, slot: reading.slot, time: reading.time ?? undefined }];
   });
 }
 
