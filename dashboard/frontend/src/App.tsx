@@ -136,7 +136,7 @@ function Nav({ page, onSelect }: { page: Page; onSelect: (page: Page) => void })
   // The Ask tab is there where a hosted model or the browser's own can answer, or a viewer may give a key.
   const nano = tabShown(useAskModel().state);
   const viewerKeys = useViewerKeysAllowed();
-  const ask = useHosted() !== null || nano || viewerKeys;
+  const ask = useHosted() !== null || nano || viewerKeys === true;
   return (
     <nav className="nav" aria-label="Pages">
       {PAGES.filter((entry) => entry.page !== "ask" || ask).map((entry) => (
