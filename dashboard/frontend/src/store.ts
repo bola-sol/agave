@@ -74,6 +74,7 @@ export interface Requests {
     params: Record<string, never>;
     reply: { hosted: boolean; model: string | null; viewer_keys?: boolean } | null;
   };
+  "ask.tool": { params: { name: string; input: unknown }; reply: { result?: unknown; error?: string } | null };
   "rewind.read": { params: { segment: number; block: number }; reply: BlockReply | null };
 }
 

@@ -12520,6 +12520,35 @@ body {
   pointer-events: none;
 }
 
+/* The slot a window is laid around: a line where it was and its number at the top. */
+.ask-anchor {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.ask-anchor-label {
+  position: absolute;
+  top: 0;
+  transform: translate(-50%, -100%);
+  padding: 0 2px;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 12px;
+  white-space: nowrap;
+  color: var(--accent);
+  pointer-events: none;
+}
+
+.ask-anchor-label-end {
+  transform: translate(-100%, -100%);
+}
+
+.ask-anchor-label-start {
+  transform: translate(0, -100%);
+}
+
 .ask-x {
   display: flex;
   justify-content: space-between;

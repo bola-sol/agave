@@ -45,7 +45,11 @@ import {
   type HostRange,
   type Series,
   type WindowRows,
+  anchorOf,
+  slotAfter,
+  spanLabel,
 } from "../ask";
+import type { SlotRange } from "../slotHistory";
 import {
   answerFigure,
   lasting,
@@ -60,8 +64,6 @@ import {
   type ThresholdRead,
 } from "../askFigures";
 import {
-  askHosted,
-  askWithKey,
   earlierOn,
   hostedOff,
   modelName,
@@ -73,7 +75,9 @@ import {
   type Route,
 } from "../askHosted";
 import { fits, forgetKey, saveKey, useViewerKey, type ViewerKey } from "../askKey";
+import { ownerStepper, runLoop, toolRunner, viewerStepper, type Read } from "../askLoop";
 import { anthropic } from "../askProvider";
+import { readingLine, readsPhrase } from "../askReads";
 import { askModel, useAskModel, type AskModelSnapshot } from "../askModel";
 import {
   earningsLine,
@@ -103,7 +107,14 @@ import {
   type Pair,
   type PairedBy,
 } from "../askRelate";
-import { readAsLine, readSpec, readTyped, specWindow, type Decline, type Reading } from "../askSpec";
+import {
+  readAsLine,
+  readSpec,
+  readTyped,
+  specWindow,
+  type Decline,
+  type Reading,
+} from "../askSpec";
 import { useBalancesHidden } from "../balances";
 import { clockTime, count, dayText } from "../format";
 import { barIndex, nearestIndex, nearestPoint, stepIndex } from "../askPick";
@@ -114,7 +125,7 @@ import type { EpochEarnings, LeaderSlotCounts, TipRates } from "../types";
 import { useRequests } from "../useStore";
 
 type Answered =
-  | { kind: "asking" }
+  | { kind: "asking"; reading?: string }
   | {
       kind: "charts";
       charts: readonly Charted[];
@@ -131,6 +142,8 @@ type Answered =
       by: string | null;
       /** Read on the viewer's own key, from this browser. */
       yours: boolean;
+      /** What the hosted model read before answering. */
+      reads: readonly Read[];
     }
   | { kind: "why" }
   | { kind: "none" }
@@ -166,7 +179,6 @@ const MAX_EARLIER = 3;
 
 const DECLINED: Record<Decline, Answered> = {
   not_recorded: { kind: "none" },
-  why: { kind: "why" },
   unclear: { kind: "failed", reason: "unclear" },
   off_topic: { kind: "offtopic" },
 };
@@ -189,6 +201,7 @@ export function AskPage(): ReactElement {
   const input = useRef<HTMLInputElement>(null);
   const answers = useRef<HTMLDivElement>(null);
   const earlier = useRef<EarlierHeld>({ route: null, list: [] });
+  const live = useRequests();
 
   const nano = model.state === "ready";
   const ready = remote !== null || nano;
@@ -224,7 +237,8 @@ export function AskPage(): ReactElement {
     const add = (answer: Answered): void =>
       setItems((held) => [{ id, typed: request, answer, hosted: remote }, ...held].slice(0, MAX_ITEMS));
     setTyped("");
-    if (asksWhy(request)) {
+    // Chrome's model cannot read the records, so a cause is answered with a fixed line.
+    if (remote === null && asksWhy(request)) {
       add({ kind: "why" });
       return;
     }
@@ -238,10 +252,17 @@ export function AskPage(): ReactElement {
     const began = performance.now();
     const route: Route = mine ? "viewer" : "owner";
     const before = earlierOn(earlier.current, route);
-    const asked = mine
-      ? askWithKey(anthropic, request, before, mine.key, mine.model, controller.signal)
-      : askHosted(request, before, controller.signal);
-    void asked.then((reply) => {
+    const newest = live.get("summary", "completed_slot") ?? null;
+    const stepper = mine
+      ? viewerStepper(anthropic, request, before, newest, mine.key, mine.model, toolRunner(live))
+      : ownerStepper(request, before);
+    const onReads = (reads: readonly Read[]): void =>
+      setItems((held) =>
+        held.map((item) =>
+          item.id === id && item.answer.kind === "asking" ? { ...item, answer: { kind: "asking", reading: readingLine(reads) } } : item,
+        ),
+      );
+    void runLoop(stepper, controller.signal, onReads).then((reply) => {
       if (reply.kind === "stopped") {
         settle(null);
         return;
@@ -251,7 +272,8 @@ export function AskPage(): ReactElement {
         // The owner's allowance is spent for the day: Chrome's model answers where it can.
         if (!mine && (reply.reason === "capped" || reply.reason === "off") && nano) {
           setItems((held) => held.map((item) => (item.id === id ? { ...item, hosted: null } : item)));
-          askNano(request, id, controller);
+          if (asksWhy(request)) settle({ kind: "why" });
+          else askNano(request, id, controller);
         } else settle({ kind: "failed", reason: reply.reason });
         return;
       }
@@ -259,13 +281,13 @@ export function AskPage(): ReactElement {
         settle(DECLINED[reply.reason]);
         return;
       }
+      const millis = performance.now() - began;
       const { spec } = reply;
       if (spec.series.length === 0 && !spec.leaderSlots && !spec.earnings) {
         settle({ kind: "none" });
         return;
       }
       earlier.current = withEarlier(earlier.current, route, { question: request, read_as: readAsLine(spec) }, MAX_EARLIER);
-      const millis = performance.now() - began;
       settle({
         kind: "charts",
         charts: spec.series.map((series) => ({ series, closest: false })),
@@ -277,6 +299,7 @@ export function AskPage(): ReactElement {
         reading: readSpec(spec),
         by: remote,
         yours: mine !== null,
+        reads: reply.reads,
       });
     });
   };
@@ -317,6 +340,7 @@ export function AskPage(): ReactElement {
           reading,
           by: null,
           yours: false,
+          reads: [],
         });
         return;
       }
@@ -333,6 +357,7 @@ export function AskPage(): ReactElement {
           reading,
           by: null,
           yours: false,
+          reads: [],
         });
         return;
       }
@@ -432,8 +457,8 @@ function ModelPill({ remote, yours, chrome }: { remote: string | null; yours: bo
   const [label, where] =
     remote !== null
       ? yours
-        ? [`Model: ${modelName(remote)} · your key`, "Questions go from this browser to Anthropic with your key."]
-        : [`Model: ${modelName(remote)}`, "Questions are sent to Anthropic."]
+        ? [`Model: ${modelName(remote)} · your key`, "Questions, and the records read to answer them, go from this browser to Anthropic with your key."]
+        : [`Model: ${modelName(remote)}`, "Questions, and the records read to answer them, are sent to Anthropic."]
       : chrome
         ? ["Model: Chrome built-in", "Answered on this device; nothing typed leaves the browser."]
         : ["No model", "No model answers in this browser now."];
@@ -561,7 +586,7 @@ function Answer({ item }: { item: Item }): ReactElement {
     answer.kind === "asking"
       ? hosted === null
         ? PLAIN.asking
-        : "Asking the hosted model…"
+        : (answer.reading ?? "Asking the hosted model…")
       : PLAIN[answer.kind === "failed" ? answer.reason : answer.kind];
   return (
     <section className="card ask-answer">
@@ -604,8 +629,11 @@ type Loaded =
   | { state: "loading" }
   | { state: "empty" }
   | { state: "failed" }
+  | { state: "unheld" }
   | {
       state: "ready";
+      /** The slot the window was laid around and when it was, or null for one ending now. */
+      anchor: { slot: number; time: number } | null;
       /** The window these readings were read for, which a figure names. */
       millis: number;
       from: number;
@@ -634,7 +662,8 @@ function useCanRead(live: Store, needsTip: boolean): boolean {
   return useSyncExternalStore(live.subscribe, read, read);
 }
 
-const WAITING: Record<"offline" | "loading" | "empty" | "failed", string> = {
+const WAITING: Record<"offline" | "loading" | "empty" | "failed" | "unheld", string> = {
+  unheld: "The slot asked about is not in the history held.",
   offline: "Waiting for the validator…",
   loading: "Reading the history…",
   empty: "No readings in that window.",
@@ -648,9 +677,11 @@ type Scope = "ours" | "all";
 /** A request our own blocks can answer starts on them when it says so, and either way can switch. */
 function ScopedAnswer({ typed, answer }: { typed: string; answer: ChartsAnswered }): ReactElement {
   const { reading } = answer;
+  // A window around a slot is drawn from every leader's blocks, which our block list does not lay out.
+  const anchored = answer.asked.slot !== null && answer.asked.slot !== undefined;
   const ownable = useMemo(
-    () => answer.charts.some((chart) => OWN_KEYS.has(chart.series.key)) || reading.production || reading.earned,
-    [answer.charts, reading],
+    () => !anchored && (answer.charts.some((chart) => OWN_KEYS.has(chart.series.key)) || reading.production || reading.earned),
+    [anchored, answer.charts, reading],
   );
   const [scope, setScope] = useState<Scope>(() => (ownable && reading.ours ? "ours" : "all"));
   // Each side is drawn once first shown and kept, so switching back keeps its window and readings.
@@ -740,22 +771,50 @@ function ChartsAnswer({
     // Row times are the validator's clock. Both ends are whole host steps, so every chart of the
     // request covers the same span.
     const now = Date.now() - (live.getClockOffset() ?? 0);
-    const to = Math.floor(now / HOST_STEP_MILLIS) * HOST_STEP_MILLIS;
-    const from = Math.floor((to - pick.millis) / HOST_STEP_MILLIS) * HOST_STEP_MILLIS;
+    const range = (first: number, size: number): Promise<SlotRange> => live.request("slot.range", { first_slot: first, count: size });
     setLoaded({ state: "loading" });
-    // One read of each source for every chart of the request.
-    const rows =
-      perSlot && tip !== undefined
-        ? readWindow((first, size) => live.request("slot.range", { first_slot: first, count: size }), tip, from)
-        : null;
-    const host =
-      hostKeys.length > 0 ? live.request("host.range", { series: hostKeys, from, to, points: BIN_COUNT }) : null;
-    Promise.all([rows, host])
-      .then(([slotRows, range]) => {
+    const anchored = asked.slot === null || asked.slot === undefined ? Promise.resolve(null) : anchorOf(range, asked.slot);
+    anchored
+      .then((anchor) => {
+        if (stale) return null;
+        if (asked.slot !== null && asked.slot !== undefined && anchor === null) {
+          setLoaded({ state: "unheld" });
+          return null;
+        }
+        // Around a slot: half the span either side, reaching no later than now.
+        const end = anchor === null ? now : Math.min(now, anchor.time + pick.millis / 2);
+        const to = Math.floor(end / HOST_STEP_MILLIS) * HOST_STEP_MILLIS;
+        const from = Math.floor((to - pick.millis) / HOST_STEP_MILLIS) * HOST_STEP_MILLIS;
+        // Around a slot, the read starts at the first slot past the window's end, found by its clock.
+        const top =
+          anchor === null || tip === undefined
+            ? Promise.resolve(tip)
+            : slotAfter(range, anchor.slot, Math.max(anchor.slot, tip), to);
+        // One read of each source for every chart of the request.
+        const rows = perSlot ? top.then((held) => (held === undefined ? null : readWindow(range, held, from))) : null;
+        const host =
+          hostKeys.length > 0 ? live.request("host.range", { series: hostKeys, from, to, points: BIN_COUNT }) : null;
+        return Promise.all([rows, host]).then(([slotRows, readings]) => ({
+          anchor,
+          from,
+          to,
+          slotRows,
+          readings,
+          hostAsked: host !== null,
+        }));
+      })
+      .then((read) => {
+        if (stale || read === null) return;
+        const { anchor, from, to, readings: hostRange, hostAsked } = read;
+        // A window around a slot reads on past its end; those rows are none of it.
+        const slotRows =
+          anchor === null || read.slotRows === null
+            ? read.slotRows
+            : { ...read.slotRows, rows: read.slotRows.rows.filter(([time]) => time <= to) };
         if (stale) return;
         // A refusal comes back as a value too, without the series.
-        const readings = range && Array.isArray(range.series) ? range : null;
-        if (host !== null && readings === null) {
+        const readings = hostRange && Array.isArray(hostRange.series) ? hostRange : null;
+        if (hostAsked && readings === null) {
           setLoaded({ state: "failed" });
           return;
         }
@@ -774,6 +833,7 @@ function ChartsAnswer({
           bins.some((held) => held !== null)
             ? {
                 state: "ready",
+                anchor,
                 millis: pick.millis,
                 from,
                 to,
@@ -793,13 +853,13 @@ function ChartsAnswer({
     return () => {
       stale = true;
     };
-  }, [canRead, live, pick, charts, perSlot, thresholds, pair, relating]);
+  }, [canRead, live, pick, charts, perSlot, thresholds, pair, relating, asked.slot]);
 
   const read = operation === "pending" ? null : operation;
   const worked = useMemo(() => {
     if (loaded.state !== "ready" || read === null) return { panels: charts.map(() => null), share: null };
     const base: Omit<FigureContext, "threshold"> = {
-      window: windowLabel(loaded.millis),
+      window: spanLabel(loaded.millis, loaded.anchor?.slot),
       comparing: reading.comparing,
       clock: clockTime,
     };
@@ -836,7 +896,7 @@ function ChartsAnswer({
           ? stepPairs(loaded.rows, loaded.range, x, y, hostBins)
           : [];
     const by: PairedBy = x.source === "slots" && y.source === "slots" ? "block" : "step";
-    return relateOf(pairs, x, y, by, windowLabel(loaded.millis), false);
+    return relateOf(pairs, x, y, by, spanLabel(loaded.millis, loaded.anchor?.slot), false);
   }, [read, charts, loaded]);
 
   const choose = (next: number): void => setPick((held) => ({ millis: next, turn: held.turn + 1 }));
@@ -888,13 +948,14 @@ function ChartsAnswer({
               operation={reading.directed(read, chart.series)}
               threshold={thresholds[index]}
               worked={worked.panels[index]}
+              anchor={loaded.state === "ready" ? loaded.anchor : null}
             />
           ))}
         </div>
       )}
       <p className="ask-source">
         {[
-          ...(loaded.state === "ready" ? sources(loaded, loaded.millis) : []),
+          ...(loaded.state === "ready" ? sources(loaded, spanLabel(loaded.millis, loaded.anchor?.slot)) : []),
           modelLine(answer),
           ...(loaded.state === "ready" ? shortfalls(loaded) : []),
           ...(asked.clamped ? ["windows run from 5 minutes to 6 hours"] : []),
@@ -905,6 +966,13 @@ function ChartsAnswer({
 }
 
 type Ready = Extract<Loaded, { state: "ready" }>;
+
+/** Near either edge the anchor's label runs inward from the line, so it stays over the chart. */
+function edgeOf(share: number): string {
+  if (share > 0.8) return " ask-anchor-label-end";
+  if (share < 0.2) return " ask-anchor-label-start";
+  return "";
+}
 
 const NOT_OURS = "Not measured for our own blocks; this is every leader's.";
 
@@ -1576,10 +1644,11 @@ function along(value: number, axis: Axis): number {
 }
 
 /** What the model read and how long it took, as the source line says it. */
-function modelLine({ pickedMillis, operation, operationMillis, by, yours }: ChartsAnswered): string {
+function modelLine({ pickedMillis, operation, operationMillis, by, yours, reads }: ChartsAnswered): string {
   const seconds = (millis: number): string => `${(millis / 1000).toFixed(1)} s`;
   if (by !== null) {
-    return `sent to Anthropic${yours ? " with your key" : ""} and read by ${modelName(by)} in ${seconds(pickedMillis)}`;
+    const read = reads.length > 0 ? `, after reading ${readsPhrase(reads)}` : "";
+    return `sent to Anthropic${yours ? " with your key" : ""} and read by ${modelName(by)} in ${seconds(pickedMillis)}${read}`;
   }
   if (operation === "pending") return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · reading the operation…`;
   if (operation === null) return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · the operation was not read`;
@@ -1613,11 +1682,11 @@ function stepLabel(millis: number): string {
 }
 
 /** Where a drawn answer's readings came from, as the source line opens. */
-function sources(loaded: Ready, millis: number): string[] {
+function sources(loaded: Ready, label: string): string[] {
   const parts: string[] = [];
   if (loaded.slots) parts.push(`${count(loaded.slots.count)} slots from the slot history`);
   if (loaded.host) parts.push(`host readings in ${stepLabel(loaded.host.stepMillis)} steps`);
-  return [`${parts.join(" and ")}, ${windowLabel(millis)}`];
+  return [`${parts.join(" and ")}, ${label}`];
 }
 
 /** What a drawn answer's window asked for and the server does not hold. */
@@ -1642,6 +1711,7 @@ function SeriesPanel({
   operation,
   threshold,
   worked,
+  anchor,
 }: {
   chart: Charted;
   bins: Bins | null;
@@ -1651,6 +1721,7 @@ function SeriesPanel({
   operation: Operation | null;
   threshold: ThresholdRead;
   worked: Worked;
+  anchor: { slot: number; time: number } | null;
 }): ReactElement {
   const { series, closest } = chart;
   const as = readAs(operation, series, threshold);
@@ -1679,7 +1750,7 @@ function SeriesPanel({
               <Figure label="Peak, 1 s" value={bins.peak} unit={series.unit} />
             )}
           </div>
-          <Chart bins={bins} mark={mark} unit={series.unit} />
+          <Chart bins={bins} mark={mark} unit={series.unit} anchor={anchor} />
         </>
       ) : (
         <p className="ask-plain ask-waiting" role={announce ? "status" : undefined}>
@@ -1702,7 +1773,18 @@ function Figure({ label, value, unit }: { label: string; value: number; unit: st
 const WIDTH = 600;
 const HEIGHT = 150;
 
-const Chart = memo(function Chart({ bins, mark, unit }: { bins: Bins; mark?: Mark; unit: string }): ReactElement {
+const Chart = memo(function Chart({
+  bins,
+  mark,
+  unit,
+  anchor = null,
+}: {
+  bins: Bins;
+  mark?: Mark;
+  unit: string;
+  /** The slot the window is laid around, marked where it was. */
+  anchor?: { slot: number; time: number } | null;
+}): ReactElement {
   // A value far off the line is told in words, not drawn.
   const shown = mark && mark.threshold > 0 && mark.threshold <= bins.max * 4 ? mark : undefined;
   const top = ceiling(Math.max(bins.max, shown?.threshold ?? 0));
@@ -1720,6 +1802,8 @@ const Chart = memo(function Chart({ bins, mark, unit }: { bins: Bins; mark?: Mar
   const time = picked === null ? 0 : bins.from + picked * bins.binMillis;
   const peak = picked === null ? null : (bins.peaks?.[picked] ?? null);
   const span = picked === null ? undefined : mark?.spans.find((held) => time >= held.start && time < held.end);
+  // The newest slot can fall just past a window rounded down to whole steps; it is held at the edge.
+  const at = anchor && anchor.time >= bins.from && anchor.time <= bins.to + bins.binMillis ? Math.min(anchor.time, bins.to) : null;
   return (
     <div className="ask-chart">
       <Readout
@@ -1759,6 +1843,7 @@ const Chart = memo(function Chart({ bins, mark, unit }: { bins: Bins; mark?: Mar
           <path className="ask-area" d={area} />
           <path className="ask-line" d={line} />
           {shown && <line className="ask-threshold" x1={0} x2={WIDTH} y1={y(shown.threshold)} y2={y(shown.threshold)} />}
+          {at !== null && <line className="ask-anchor" x1={x(at)} x2={x(at)} y1={0} y2={HEIGHT} />}
           {picked !== null && value != null && (
             <>
               <line className="ask-cross" x1={picked * step} x2={picked * step} y1={0} y2={HEIGHT} />
@@ -1769,6 +1854,15 @@ const Chart = memo(function Chart({ bins, mark, unit }: { bins: Bins; mark?: Mar
         {shown && (
           <span className="ask-threshold-label" aria-hidden="true" style={{ top: `${(y(shown.threshold) / HEIGHT) * 100}%` }}>
             {amount(shown.threshold, unit)}
+          </span>
+        )}
+        {anchor && at !== null && (
+          <span
+            className={`ask-anchor-label${edgeOf(x(at) / WIDTH)}`}
+            aria-hidden="true"
+            style={{ left: `calc(44px + (100% - 44px) * ${(x(at) / WIDTH).toFixed(4)})` }}
+          >
+            slot {count(anchor.slot)}
           </span>
         )}
       </div>

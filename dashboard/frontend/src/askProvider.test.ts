@@ -21,8 +21,9 @@ const answer = {
 
 describe("promptText", () => {
   it("writes the user turn as the server does", () => {
-    expect(promptText(" fees ", [])).toBe("Request: fees");
-    expect(promptText("and last epoch?", [{ question: "fees", read_as: "fees; every leader" }])).toBe(
+    expect(promptText(" fees ", [], null)).toBe("Request: fees");
+    expect(promptText("fees", [], 900)).toBe("Newest slot: 900\nRequest: fees");
+    expect(promptText("and last epoch?", [{ question: "fees", read_as: "fees; every leader" }], null)).toBe(
       'Earlier requests and how they were read:\n- "fees" read as: fees; every leader\n\nRequest: and last epoch?',
     );
   });
@@ -30,7 +31,7 @@ describe("promptText", () => {
 
 describe("anthropic", () => {
   it("sends the server's prompt and tools to Anthropic with the viewer's key", () => {
-    const { url, init } = anthropic.request("worst replay", [], "sk-ant-viewer", "claude-opus-5-5");
+    const { url, init } = anthropic.request([{ role: "user", text: "Request: worst replay" }], "sk-ant-viewer", "claude-opus-5-5");
     expect(url).toBe("https://api.anthropic.com/v1/messages");
     const headers = new Headers(init.headers);
     expect(headers.get("x-api-key")).toBe("sk-ant-viewer");
@@ -42,7 +43,8 @@ describe("anthropic", () => {
     expect(body).toMatchObject({
       model: "claude-opus-5-5",
       max_tokens: 2048,
-      tool_choice: { type: "auto", disable_parallel_tool_use: true },
+      tool_choice: { type: "auto" },
+      cache_control: { type: "ephemeral" },
       output_config: { effort: "low" },
       messages: [{ role: "user", content: "Request: worst replay" }],
     });
@@ -50,12 +52,13 @@ describe("anthropic", () => {
     expect(anthropic.origin).toBe(new URL(url).origin);
   });
 
-  it("reads the tool call and leaves the model's text", () => {
-    const reply = anthropic.read(200, {
-      stop_reason: "tool_use",
-      content: [{ type: "text", text: "Reading it as replay." }, answer],
+  it("reads the tool calls, keeping the whole reply to send back", () => {
+    const content = [{ type: "text", text: "Reading it as replay." }, answer];
+    expect(anthropic.read(200, { stop_reason: "tool_use", content })).toEqual({
+      kind: "calls",
+      raw: content,
+      calls: [{ id: "t1", name: "answer", input: answer.input }],
     });
-    expect(reply.kind).toBe("answer");
   });
 
   it("maps refusals, missing calls and errors", () => {

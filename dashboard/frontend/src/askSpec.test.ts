@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { SERIES } from "./ask";
 import { HOSTED_OPERATIONS } from "./askFigures";
 import copy from "../../src/ask_request.json";
-import { hostedRequest, readAsLine, readCall, readSpec, readTyped, specWindow, type Spec } from "./askSpec";
+import { hostedRequest, READ_TOOLS, readAsLine, readCall, readSpec, readTyped, specWindow, type Spec } from "./askSpec";
 
 const key = (name: string) => {
   const found = SERIES.find((series) => series.key === name);
@@ -15,6 +15,7 @@ const input = (over: Record<string, unknown> = {}) => ({
   scope: "all",
   window: "past",
   minutes: 60,
+  slot: null,
   operation: "chart",
   thresholds: [],
   leader_slots: false,
@@ -71,17 +72,44 @@ describe("readCall", () => {
   });
 
   it("reads a decline and refuses an unknown reason or tool", () => {
-    expect(readCall({ name: "decline", input: { reason: "why" } })).toEqual({ kind: "decline", reason: "why" });
+    expect(readCall({ name: "decline", input: { reason: "off_topic" } })).toEqual({ kind: "decline", reason: "off_topic" });
+    expect(readCall({ name: "decline", input: { reason: "why" } })).toBeNull();
     expect(readCall({ name: "decline", input: { reason: "bored" } })).toBeNull();
+    expect(readCall({ name: "explain", input: { verdict: "found", summary: "x" } })).toBeNull();
     expect(readCall({ name: "chat", input: {} })).toBeNull();
     expect(readCall(null)).toBeNull();
   });
 });
 
+describe("a window around a slot", () => {
+  it("keeps the slot only for an at_slot window, and reads one without a slot as the past span", () => {
+    const around = answered({ window: "at_slot", slot: 389120442, minutes: 15, scope: "ours" });
+    expect(around).toMatchObject({ window: "at_slot", slot: 389120442 });
+    expect(specWindow(around)).toEqual({ millis: 900_000, given: true, clamped: false, slot: 389120442 });
+    // Drawn from every leader's blocks and the machine.
+    expect(readSpec(around).ours).toBe(false);
+    expect(readAsLine(around)).toBe("replay; our blocks; 15 min around slot 389120442; chart");
+    expect(answered({ window: "past", slot: 5 }).slot).toBeNull();
+    expect(answered({ window: "at_slot", slot: null }).window).toBe("past");
+    // Leader slots and earnings come from our block list: the past span.
+    for (const flag of ["leader_slots", "earnings"]) {
+      const asked = answered({ window: "at_slot", slot: 9, series: [], [flag]: true });
+      expect(asked).toMatchObject({ window: "past", slot: null });
+      expect(specWindow(asked).slot).toBeNull();
+    }
+  });
+
+  it("refuses a slot that is not a whole positive number", () => {
+    expect(readCall({ name: "answer", input: input({ window: "at_slot", slot: 1.5 }) })).toBeNull();
+    expect(readCall({ name: "answer", input: input({ window: "at_slot", slot: -3 }) })).toBeNull();
+    expect(readCall({ name: "answer", input: input({ window: "at_slot", slot: "9" }) })).toBeNull();
+  });
+});
+
 describe("specWindow", () => {
   it("holds a span to what the page draws and marks the default", () => {
-    expect(specWindow(answered({ minutes: null }))).toEqual({ millis: 3_600_000, given: false, clamped: false });
-    expect(specWindow(answered({ minutes: 30 }))).toEqual({ millis: 1_800_000, given: true, clamped: false });
+    expect(specWindow(answered({ minutes: null }))).toEqual({ millis: 3_600_000, given: false, clamped: false, slot: null });
+    expect(specWindow(answered({ minutes: 30 }))).toEqual({ millis: 1_800_000, given: true, clamped: false, slot: null });
     expect(specWindow(answered({ minutes: 1440 })).clamped).toBe(true);
     expect(specWindow(answered({ minutes: 1 })).millis).toBe(5 * 60_000);
   });
@@ -137,6 +165,12 @@ describe("hostedRequest", () => {
     const answer = tools.find((tool) => tool.name === "answer");
     expect(answer?.input_schema.properties.series.items?.enum).toEqual(SERIES.map((series) => series.key));
     expect(answer?.input_schema.properties.operation.enum).toEqual([...HOSTED_OPERATIONS]);
+  });
+
+  it("offers the read tools, then answer and decline, every one strict", () => {
+    const { tools } = hostedRequest() as { tools: { name: string; strict: boolean }[] };
+    expect(tools.map((tool) => tool.name)).toEqual([...READ_TOOLS, "answer", "decline"]);
+    expect(tools.every((tool) => tool.strict)).toBe(true);
   });
 
   // The server sends its own copy; `npm run ask-request` writes it again.
