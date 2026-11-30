@@ -24,7 +24,8 @@ export type HostedFailure =
   | "unclear"
   | "provider"
   | "slow"
-  | "badkey";
+  | "badkey"
+  | "badmodel";
 
 export type HostedReply = Called | { kind: "failed"; reason: HostedFailure } | { kind: "stopped" };
 
@@ -32,6 +33,26 @@ export type HostedReply = Called | { kind: "failed"; reason: HostedFailure } | {
 export interface Earlier {
   question: string;
   read_as: string;
+}
+
+/** Which key read a question: the viewer's own, sent from this browser, or the owner's, sent
+ *  through the dashboard. */
+export type Route = "viewer" | "owner";
+
+/** Earlier questions are kept per route, so those asked on a viewer's key never go to the server. */
+export interface EarlierHeld {
+  route: Route | null;
+  list: Earlier[];
+}
+
+/** The earlier questions to send by `route`: none where the last ones went by the other. */
+export function earlierOn(held: EarlierHeld, route: Route): Earlier[] {
+  return held.route === route ? held.list : [];
+}
+
+/** The earlier questions after one more by `route`, the newest `most` kept. */
+export function withEarlier(held: EarlierHeld, route: Route, next: Earlier, most: number): EarlierHeld {
+  return { route, list: [...earlierOn(held, route), next].slice(-most) };
 }
 
 /** A model id as people name it: "claude-opus-5-5" is Claude Opus 5.5; an id of another shape is

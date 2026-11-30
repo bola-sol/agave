@@ -70,5 +70,7 @@ describe("anthropic", () => {
     expect(anthropic.read(429, null)).toEqual({ kind: "failed", reason: "busy" });
     expect(anthropic.read(529, null)).toEqual({ kind: "failed", reason: "busy" });
     expect(anthropic.read(400, null)).toEqual({ kind: "failed", reason: "provider" });
+    expect(anthropic.read(404, { error: { message: "model: claude-opus-55" } })).toEqual({ kind: "failed", reason: "badmodel" });
+    expect(anthropic.read(400, { error: { message: "Unknown model" } })).toEqual({ kind: "failed", reason: "badmodel" });
   });
 });
