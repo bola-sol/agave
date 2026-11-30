@@ -59,7 +59,18 @@ import {
   type Operation,
   type ThresholdRead,
 } from "../askFigures";
-import { askHosted, hostedOff, modelName, useHosted, type Earlier, type HostedFailure } from "../askHosted";
+import {
+  askHosted,
+  askWithKey,
+  hostedOff,
+  modelName,
+  useHosted,
+  useViewerKeysAllowed,
+  type Earlier,
+  type HostedFailure,
+} from "../askHosted";
+import { fits, forgetKey, saveKey, useViewerKey, type ViewerKey } from "../askKey";
+import { anthropic } from "../askProvider";
 import { askModel, useAskModel, type AskModelSnapshot } from "../askModel";
 import {
   earningsLine,
@@ -115,6 +126,8 @@ type Answered =
       reading: Reading;
       /** The hosted model that read the request, or null for Chrome's. */
       by: string | null;
+      /** Read on the viewer's own key, from this browser. */
+      yours: boolean;
     }
   | { kind: "why" }
   | { kind: "none" }
@@ -158,6 +171,11 @@ const DECLINED: Record<Decline, Answered> = {
 export function AskPage(): ReactElement {
   const model = useAskModel();
   const hosted = useHosted();
+  const allowed = useViewerKeysAllowed();
+  const viewer = useViewerKey();
+  // A viewer's own key comes first, then the owner's, then Chrome's model.
+  const mine = allowed ? viewer : null;
+  const remote = mine ? mine.model : hosted;
   const [typed, setTyped] = useState("");
   const [items, setItems] = useState<Item[]>([]);
   const nextId = useRef(1);
@@ -167,12 +185,12 @@ export function AskPage(): ReactElement {
   const earlier = useRef<Earlier[]>([]);
 
   const nano = model.state === "ready";
-  const ready = hosted !== null || nano;
+  const ready = remote !== null || nano;
   useEffect(() => {
-    if (!nano || hosted !== null) return;
+    if (!nano || remote !== null) return;
     askModel.warm();
     askModel.warmFigures();
-  }, [nano, hosted]);
+  }, [nano, remote]);
   useEffect(() => () => stop.current?.abort(), []);
 
   // Until the operation is read too, so the two prompts of one request never queue behind another's.
@@ -198,7 +216,7 @@ export function AskPage(): ReactElement {
     nextId.current += 1;
     const settle = settleFor(id);
     const add = (answer: Answered): void =>
-      setItems((held) => [{ id, typed: request, answer, hosted }, ...held].slice(0, MAX_ITEMS));
+      setItems((held) => [{ id, typed: request, answer, hosted: remote }, ...held].slice(0, MAX_ITEMS));
     setTyped("");
     if (asksWhy(request)) {
       add({ kind: "why" });
@@ -207,20 +225,23 @@ export function AskPage(): ReactElement {
     add({ kind: "asking" });
     const controller = new AbortController();
     stop.current = controller;
-    if (hosted === null) {
+    if (remote === null) {
       askNano(request, id, controller);
       return;
     }
     const began = performance.now();
-    void askHosted(request, earlier.current, controller.signal).then((reply) => {
+    const asked = mine
+      ? askWithKey(anthropic, request, earlier.current, mine.key, mine.model, controller.signal)
+      : askHosted(request, earlier.current, controller.signal);
+    void asked.then((reply) => {
       if (reply.kind === "stopped") {
         settle(null);
         return;
       }
       if (reply.kind === "failed") {
-        if (reply.reason === "off") hostedOff();
+        if (reply.reason === "off" && !mine) hostedOff();
         // The owner's allowance is spent for the day: Chrome's model answers where it can.
-        if ((reply.reason === "capped" || reply.reason === "off") && nano) {
+        if (!mine && (reply.reason === "capped" || reply.reason === "off") && nano) {
           setItems((held) => held.map((item) => (item.id === id ? { ...item, hosted: null } : item)));
           askNano(request, id, controller);
         } else settle({ kind: "failed", reason: reply.reason });
@@ -246,7 +267,8 @@ export function AskPage(): ReactElement {
         operation: spec.operation,
         operationMillis: millis,
         reading: readSpec(spec),
-        by: hosted,
+        by: remote,
+        yours: mine !== null,
       });
     });
   };
@@ -286,6 +308,7 @@ export function AskPage(): ReactElement {
           operationMillis,
           reading,
           by: null,
+          yours: false,
         });
         return;
       }
@@ -301,6 +324,7 @@ export function AskPage(): ReactElement {
           operationMillis,
           reading,
           by: null,
+          yours: false,
         });
         return;
       }
@@ -334,7 +358,7 @@ export function AskPage(): ReactElement {
   };
 
   // Answers already given stay on screen when the hosted model goes away.
-  if (model.state === "unavailable" && hosted === null && items.length === 0) {
+  if (model.state === "unavailable" && remote === null && !allowed && items.length === 0) {
     return (
       <div className="ask">
         <section className="card ask-box">
@@ -350,7 +374,7 @@ export function AskPage(): ReactElement {
       <section className="card ask-box">
         <div className="card-head">
           <h2 className="card-title">Ask</h2>
-          <ModelPill hosted={hosted} chrome={model.state !== "unavailable"} />
+          <ModelPill remote={remote} yours={mine !== null} chrome={model.state !== "unavailable"} />
         </div>
         <form className="ask-form" onSubmit={submit}>
           <input
@@ -362,7 +386,7 @@ export function AskPage(): ReactElement {
             onChange={(event) => setTyped(event.target.value)}
             placeholder="Ask for a chart or a figure"
             aria-label="Request"
-            maxLength={hosted === null ? 200 : 300}
+            maxLength={remote === null ? 200 : 300}
           />
           <button type="submit" className="ask-send" disabled={!open || !typed.trim()}>
             Ask
@@ -375,7 +399,11 @@ export function AskPage(): ReactElement {
             </button>
           ))}
         </div>
-        {!ready && hosted === null && <AskDownload model={model} />}
+        {!ready && model.state !== "unavailable" && <AskDownload model={model} />}
+        {!ready && model.state === "unavailable" && allowed && (
+          <p className="ask-plain">Add an Anthropic key below to ask from this browser.</p>
+        )}
+        {allowed && <KeySettings held={viewer} />}
       </section>
       <div className="ask-answers" ref={answers}>
         {items.map((item) => (
@@ -390,10 +418,12 @@ export function AskPage(): ReactElement {
 }
 
 /** Which model answers, with where the questions go on hover. */
-function ModelPill({ hosted, chrome }: { hosted: string | null; chrome: boolean }): ReactElement {
+function ModelPill({ remote, yours, chrome }: { remote: string | null; yours: boolean; chrome: boolean }): ReactElement {
   const [label, where] =
-    hosted !== null
-      ? [`Model: ${modelName(hosted)}`, "Questions are sent to Anthropic."]
+    remote !== null
+      ? yours
+        ? [`Model: ${modelName(remote)} · your key`, "Questions go from this browser to Anthropic with your key."]
+        : [`Model: ${modelName(remote)}`, "Questions are sent to Anthropic."]
       : chrome
         ? ["Model: Chrome built-in", "Answered on this device; nothing typed leaves the browser."]
         : ["No model", "No model answers in this browser now."];
@@ -401,6 +431,61 @@ function ModelPill({ hosted, chrome }: { hosted: string | null; chrome: boolean 
     <span className="ask-model" title={where}>
       {label}
     </span>
+  );
+}
+
+/** Where a viewer gives their own Anthropic key, which this browser alone sends, to Anthropic. */
+function KeySettings({ held }: { held: ViewerKey | null }): ReactElement {
+  const [key, setKey] = useState("");
+  const [model, setModel] = useState(held?.model ?? anthropic.defaultModel);
+  const [remember, setRemember] = useState(held?.remembered ?? false);
+  const next = key.trim() || held?.key || "";
+  const savable = fits(next, model.trim());
+  const save = (event: FormEvent): void => {
+    event.preventDefault();
+    if (!savable) return;
+    saveKey({ key: next, model: model.trim(), remembered: remember });
+    setKey("");
+  };
+  return (
+    <details className="ask-key">
+      <summary>{held ? `Your Anthropic key · ${modelName(held.model)}` : "Use your own Anthropic key"}</summary>
+      <form className="ask-key-form" onSubmit={save}>
+        <label className="ask-key-field">
+          <span>Key</span>
+          <input
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            value={key}
+            placeholder={held ? "Saved; type a new one to replace it" : "sk-ant-…"}
+            onChange={(event) => setKey(event.target.value)}
+          />
+        </label>
+        <label className="ask-key-field">
+          <span>Model</span>
+          <input spellCheck={false} value={model} onChange={(event) => setModel(event.target.value)} />
+        </label>
+        <label className="ask-key-remember">
+          <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
+          Remember on this device
+        </label>
+        <div className="ask-key-actions">
+          <button type="submit" className="ask-send" disabled={!savable}>
+            Save
+          </button>
+          {held && (
+            <button type="button" className="ask-send" onClick={forgetKey}>
+              Forget
+            </button>
+          )}
+        </div>
+        <p className="ask-key-note">
+          This browser sends the key to Anthropic alone, and questions are billed to it. The dashboard's server never sees
+          it, but its owner serves this page.
+        </p>
+      </form>
+    </details>
   );
 }
 
@@ -489,6 +574,7 @@ const PLAIN: Record<"asking" | "why" | "none" | "offtopic" | "timeout" | "model"
   unclear: "The hosted model could not tell what to draw; try naming the series.",
   provider: "The hosted model did not answer.",
   slow: "The hosted model took too long.",
+  badkey: "Anthropic refused this key; check it in the key settings above.",
 };
 
 type Loaded =
@@ -1467,9 +1553,11 @@ function along(value: number, axis: Axis): number {
 }
 
 /** What the model read and how long it took, as the source line says it. */
-function modelLine({ pickedMillis, operation, operationMillis, by }: ChartsAnswered): string {
+function modelLine({ pickedMillis, operation, operationMillis, by, yours }: ChartsAnswered): string {
   const seconds = (millis: number): string => `${(millis / 1000).toFixed(1)} s`;
-  if (by !== null) return `sent to Anthropic and read by ${modelName(by)} in ${seconds(pickedMillis)}`;
+  if (by !== null) {
+    return `sent to Anthropic${yours ? " with your key" : ""} and read by ${modelName(by)} in ${seconds(pickedMillis)}`;
+  }
   if (operation === "pending") return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · reading the operation…`;
   if (operation === null) return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · the operation was not read`;
   return `series and operation read by Chrome's built-in model in ${seconds(Math.max(pickedMillis, operationMillis ?? 0))}`;
