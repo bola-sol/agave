@@ -1,6 +1,7 @@
 /** The Ask page's own logic: what can be charted, how a typed request is read, and how the slot
  *  history and the host's readings become charts. */
 
+import { count } from "./format";
 import { HAS_BLOCK, HAS_CLOCK, HAS_REPLAY, HAS_SHREDS, HAS_TIPS, type SlotRange, type WireRow } from "./slotHistory";
 
 interface Named {
@@ -260,6 +261,8 @@ export const WINDOWS: readonly { label: string; millis: number }[] = [
 
 export interface AskedWindow {
   millis: number;
+  /** The slot the window is laid around, or null for one ending now. */
+  slot?: number | null;
   /** False when the request named no window and the default stands in. */
   given: boolean;
   /** The request named a window outside what the page draws. */
@@ -465,6 +468,60 @@ export function windowLabel(millis: number): string {
   if (hours === 1) return "past hour";
   if (Number.isInteger(hours)) return `past ${hours} hours`;
   return `past ${Math.round(millis / 60_000)} minutes`;
+}
+
+export type RangeRead = (first: number, count: number) => Promise<SlotRange>;
+
+/** Slots either side of an anchor searched for one with a clock, as a skipped slot has none. */
+const ANCHOR_REACH = 16;
+/** A skipped anchor's time is guessed from its nearest clocked neighbour at this rate. */
+const SKIP_MILLIS_GUESS = 400;
+/** Slots each probe of a search reads. */
+const PROBE_SLOTS = 16;
+
+/** The first clocked row's slot and time in a reply, or null. */
+function firstClocked(reply: SlotRange): { slot: number; time: number } | null {
+  const index = reply.rows.findIndex((row) => row !== null && has(row, HAS_CLOCK));
+  const row = index < 0 ? null : reply.rows[index];
+  return row ? { slot: reply.first_slot + index, time: row[8] } : null;
+}
+
+/** When `slot` was, from the nearest slot with a clock, or null where none near it is held. A
+ *  failed request rejects. */
+export async function anchorOf(range: RangeRead, slot: number): Promise<{ slot: number; time: number } | null> {
+  const first = Math.max(1, slot - ANCHOR_REACH);
+  const reply = await range(first, slot + ANCHOR_REACH + 1 - first);
+  let best: { distance: number; time: number } | null = null;
+  reply.rows.forEach((row, index) => {
+    if (!row || !has(row, HAS_CLOCK)) return;
+    const at = reply.first_slot + index;
+    const distance = Math.abs(at - slot);
+    if (best === null || distance < best.distance) best = { distance, time: row[8] + (slot - at) * SKIP_MILLIS_GUESS };
+  });
+  const found = best as { distance: number; time: number } | null;
+  return found === null ? null : { slot, time: found.time };
+}
+
+/** About the first slot in `low..=high` timed past `time`, found by halving on row clocks; `high`
+ *  where none is. Probes with no clocked row count as before `time`. */
+export async function slotAfter(range: RangeRead, low: number, high: number, time: number): Promise<number> {
+  let before = low;
+  let after = high;
+  while (after - before > PROBE_SLOTS) {
+    const middle = before + Math.floor((after - before) / 2);
+    const found = firstClocked(await range(middle, PROBE_SLOTS));
+    if (found !== null && found.time > time) after = middle;
+    else before = middle;
+  }
+  return Math.min(high, after + PROBE_SLOTS);
+}
+
+/** A window's name in a figure: the past span, or the span around a slot. */
+export function spanLabel(millis: number, slot: number | null | undefined): string {
+  if (slot === null || slot === undefined) return windowLabel(millis);
+  const hours = millis / 3_600_000;
+  const span = hours === 1 ? "hour" : Number.isInteger(hours) ? `${hours} hours` : `${Math.round(millis / 60_000)} minutes`;
+  return `${span} around slot ${count(slot)}`;
 }
 
 /** A window that is none of the page's own, as its toggle names it. */

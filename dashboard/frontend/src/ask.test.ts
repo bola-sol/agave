@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  anchorOf,
+  slotAfter,
+  spanLabel,
   asksWhy,
   bucket,
   ceiling,
@@ -470,6 +473,13 @@ describe("windowLabel and windowShort", () => {
     expect(windowShort(HOUR)).toBe("1 hour");
     expect(windowShort(45 * MINUTE)).toBe("45 min");
   });
+
+  it("name a window around a slot", () => {
+    expect(spanLabel(HOUR, null)).toBe("past hour");
+    expect(spanLabel(HOUR, 389120442)).toBe("hour around slot 389,120,442");
+    expect(spanLabel(6 * HOUR, 7)).toBe("6 hours around slot 7");
+    expect(spanLabel(15 * MINUTE, 7)).toBe("15 minutes around slot 7");
+  });
 });
 
 /** Slots a second apart from time zero, every one clocked unless `bare` holds it. */
@@ -655,5 +665,47 @@ describe("onWholeSpans", () => {
 
   it("is null when nothing whole is left", () => {
     expect(onWholeSpans(bins([5, null, 5, null], 0))).toBeNull();
+  });
+});
+
+describe("a window around a slot", () => {
+  /** Slots from 1 on, `millis` apart from time zero; `skipped` have no clock. */
+  const history = (millis: number, skipped: ReadonlySet<number> = new Set()) => {
+    const calls: [number, number][] = [];
+    const range = async (first: number, count: number) => {
+      calls.push([first, count]);
+      const rows = Array.from({ length: count }, (_, index) => {
+        const slot = first + index;
+        if (skipped.has(slot)) return null;
+        const row = new Array(17).fill(0) as unknown as WireRow;
+        row[1] = 2;
+        row[8] = slot * millis;
+        return row;
+      });
+      return { first_slot: first, rows };
+    };
+    return { range, calls };
+  };
+
+  it("times an anchor by its own clock, or a skipped one by its nearest neighbour", async () => {
+    const { range } = history(200, new Set([500]));
+    expect(await anchorOf(range, 400)).toEqual({ slot: 400, time: 80_000 });
+    expect(await anchorOf(range, 500)).toEqual({ slot: 500, time: 499 * 200 + 400 });
+    const empty = async (first: number, count: number) => ({ first_slot: first, rows: new Array(count).fill(null) });
+    expect(await anchorOf(empty, 400)).toBeNull();
+    await expect(anchorOf(async () => Promise.reject(new Error("gone")), 400)).rejects.toThrow();
+  });
+
+  it("finds the slot past a time by its clocks, whatever the slots' pace", async () => {
+    for (const millis of [100, 220, 400]) {
+      const { range, calls } = history(millis);
+      const time = 30_000 * millis;
+      const found = await slotAfter(range, 1, 200_000, time);
+      expect(found).toBeGreaterThan(30_000);
+      expect(found).toBeLessThanOrEqual(30_000 + 40);
+      expect(calls.length).toBeLessThan(20);
+    }
+    const { range } = history(200);
+    expect(await slotAfter(range, 1, 1000, 10_000_000)).toBe(1000);
   });
 });
