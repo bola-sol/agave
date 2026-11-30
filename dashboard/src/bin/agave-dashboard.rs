@@ -5,10 +5,10 @@
 
 use {
     agave_dashboard::{
-        admin_socket,
+        admin_socket::{self, CallError},
         ask::{AskConfig, DEFAULT_DAILY_REQUESTS, DEFAULT_DAILY_TOKENS, DEFAULT_MODEL},
         config::DashboardConfig,
-        event_input::EventInput,
+        event_input::{EventInput, event_filter},
         mirror::Mirror,
         service::DashboardService,
     },
@@ -40,8 +40,12 @@ Usage: agave-dashboard --ledger <DIR> [OPTIONS]
   --history-dir <DIR>    Where the page's history is written and read back after a restart
   --poll-ms <MS>         How often the event streams are read [default: 5]
   --report-secs <SECS>   How often the streams' counts are logged [default: 10]
+  --no-event-filter      Leave the validator's stream filter as it is. Without this, once the
+                         validator is running the filter is replaced through admin.rpc with one
+                         that turns on the streams read here
   --ask-key-file <PATH>  A file holding an Anthropic API key; the Ask page's questions then go to a
-                         hosted model through this dashboard. Use a key of its own with a spend limit
+                         hosted model through this dashboard. Use a key of its own with a spend \
+                     limit
   --ask-model <ID>       The model asked [default: claude-opus-5-5]
   --ask-daily-requests <N>  Questions answered a UTC day across every viewer [default: 500]
   --ask-daily-tokens <N>    Tokens spent a UTC day across every viewer [default: 2000000]
@@ -59,6 +63,7 @@ struct Args {
     history_dir: Option<PathBuf>,
     poll: Duration,
     report: Duration,
+    set_event_filter: bool,
     ask: Option<AskArgs>,
 }
 
@@ -80,6 +85,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
     let mut history_dir = None;
     let mut poll_ms = 5u64;
     let mut report_secs = 10u64;
+    let mut set_event_filter = true;
     let mut ask_key_file = None;
     let mut ask_model = None;
     let mut ask_daily_requests = None;
@@ -123,6 +129,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
                 report_secs = value("--report-secs")?
                     .parse()
                     .map_err(|err| format!("--report-secs: {err}"))?
+            }
+            "--no-event-filter" => {
+                if inline.is_some() {
+                    return Err("--no-event-filter takes no value".to_string());
+                }
+                set_event_filter = false;
             }
             "--ask-key-file" => ask_key_file = Some(PathBuf::from(value("--ask-key-file")?)),
             "--ask-model" => {
@@ -191,6 +203,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
         history_dir,
         poll: Duration::from_millis(poll_ms.max(1)),
         report: Duration::from_secs(report_secs.max(1)),
+        set_event_filter,
         ask,
     }))
 }
@@ -336,6 +349,9 @@ fn main() -> ExitCode {
     service.report_startup_from(mirror.reported());
     let ledger = args.ledger.clone();
     let mut input = EventInput::new(ledger.join("events"), mirror.clone(), service.metrics_tap());
+    let mut filter_send = args
+        .set_event_filter
+        .then(|| FilterSend::new(event_filter(&input.stream_names())));
     let mut admin_read: Option<Instant> = None;
     let mut admin_pid = None;
     let mut attached = false;
@@ -362,6 +378,13 @@ fn main() -> ExitCode {
                 }
                 *start_progress.write().unwrap() = progress;
                 mirror.reported().write().unwrap().readings = true;
+            }
+        }
+        // Once per process: a validator restart starts this process again.
+        if let Some(send) = filter_send.as_mut().filter(|send| send.due(now)) {
+            let result = admin_socket::set_event_filter(&ledger, &send.filter);
+            if let Some((level, line)) = send.step(result, now) {
+                log::log!(level, "{line}");
             }
         }
         if watch.gone(mirror.validator_pid().or(admin_pid), now) {
@@ -410,6 +433,85 @@ fn main() -> ExitCode {
 const WATCH_EVERY: Duration = Duration::from_secs(1);
 /// How often the admin socket is asked the start phase.
 const ADMIN_POLL: Duration = Duration::from_millis(250);
+
+/// How often the stream filter is offered while the validator refuses it.
+const FILTER_RETRY: Duration = Duration::from_secs(1);
+/// The validator's refusal before its start completes; its code also marks a filter it cannot parse.
+const NOT_YET: (i64, &str) = (-32602, "Retry once validator start up is complete");
+
+/// Sets the validator's stream filter through its admin socket, which it accepts only once running.
+struct FilterSend {
+    filter: String,
+    tried: Option<Instant>,
+    done: bool,
+    said_waiting: bool,
+    said_denied: bool,
+}
+
+impl FilterSend {
+    fn new(filter: String) -> Self {
+        Self {
+            filter,
+            tried: None,
+            done: false,
+            said_waiting: false,
+            said_denied: false,
+        }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        !self.done
+            && self
+                .tried
+                .is_none_or(|at| now.duration_since(at) >= FILTER_RETRY)
+    }
+
+    /// Takes one attempt's result; the line to log, if any.
+    fn step(
+        &mut self,
+        result: Result<(), CallError>,
+        now: Instant,
+    ) -> Option<(log::Level, String)> {
+        self.tried = Some(now);
+        match result {
+            Ok(()) => {
+                self.done = true;
+                Some((
+                    log::Level::Info,
+                    format!(
+                        "events: stream filter set through admin.rpc: {}",
+                        self.filter
+                    ),
+                ))
+            }
+            Err(CallError::Refused { code, message }) if (code, message.as_str()) == NOT_YET => {
+                (!std::mem::replace(&mut self.said_waiting, true)).then(|| {
+                    (
+                        log::Level::Info,
+                        format!("events: stream filter not taken yet: {message}"),
+                    )
+                })
+            }
+            Err(CallError::Refused { code, message }) => {
+                self.done = true;
+                Some((
+                    log::Level::Warn,
+                    format!("events: stream filter refused ({code}): {message}"),
+                ))
+            }
+            Err(CallError::Unreachable(std::io::ErrorKind::PermissionDenied)) => {
+                (!std::mem::replace(&mut self.said_denied, true)).then(|| {
+                    (
+                        log::Level::Warn,
+                        "events: no write access to admin.rpc, so the stream filter is not set"
+                            .to_string(),
+                    )
+                })
+            }
+            Err(CallError::Unreachable(_)) => None,
+        }
+    }
+}
 
 /// Follows the validator's process id, from its node info, start progress or admin socket.
 #[derive(Default)]
@@ -584,6 +686,11 @@ mod tests {
         assert_eq!(args.history_dir, Some(PathBuf::from("/history")));
         assert_eq!(args.poll, Duration::from_millis(1));
         assert_eq!(args.report, Duration::from_secs(30));
+        assert!(args.set_event_filter);
+        let args = parsed(&["--ledger", "/l", "--no-event-filter"])
+            .unwrap()
+            .unwrap();
+        assert!(!args.set_event_filter);
     }
 
     #[test]
@@ -594,6 +701,7 @@ mod tests {
         assert!(parsed(&["--ledger", "--port", "3011"]).is_err());
         assert!(parsed(&["--ledger", "/l", "--port", "ten"]).is_err());
         assert!(parsed(&["--ledger", "/l", "--bind-address", "::1"]).is_err());
+        assert!(parsed(&["--ledger", "/l", "--no-event-filter=1"]).is_err());
         assert_eq!(parsed(&["--help"]), Ok(None));
     }
 
@@ -604,5 +712,54 @@ mod tests {
             .unwrap();
         assert_eq!(args.ledger, PathBuf::from("/ledger"));
         assert_eq!(args.listen_addr.port(), 3011);
+    }
+
+    #[test]
+    fn test_the_filter_is_offered_until_taken() {
+        let start = Instant::now();
+        let later = |secs| start + Duration::from_secs(secs);
+        let not_yet = || {
+            Err(CallError::Refused {
+                code: NOT_YET.0,
+                message: NOT_YET.1.to_string(),
+            })
+        };
+        let mut send = FilterSend::new("off,a.b=on".to_string());
+        assert!(send.due(start));
+        assert!(
+            send.step(
+                Err(CallError::Unreachable(std::io::ErrorKind::NotFound)),
+                start
+            )
+            .is_none()
+        );
+        assert!(!send.due(start + Duration::from_millis(500)));
+        assert!(send.due(later(1)));
+        assert_eq!(send.step(not_yet(), later(1)).unwrap().0, log::Level::Info);
+        assert!(send.step(not_yet(), later(2)).is_none());
+        let (level, line) = send.step(Ok(()), later(3)).unwrap();
+        assert_eq!(level, log::Level::Info);
+        assert!(line.ends_with("off,a.b=on"));
+        assert!(!send.due(later(10)));
+
+        let mut send = FilterSend::new("off".to_string());
+        let denied = || Err(CallError::Unreachable(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(send.step(denied(), start).unwrap().0, log::Level::Warn);
+        assert!(send.step(denied(), later(1)).is_none());
+        assert!(send.due(later(2)));
+        let unknown = Err(CallError::Refused {
+            code: -32601,
+            message: "Method not found".to_string(),
+        });
+        assert_eq!(send.step(unknown, later(2)).unwrap().0, log::Level::Warn);
+        assert!(!send.due(later(10)));
+
+        let mut send = FilterSend::new("off,=".to_string());
+        let unparsed = Err(CallError::Refused {
+            code: NOT_YET.0,
+            message: "Invalid params: bad filter".to_string(),
+        });
+        assert_eq!(send.step(unparsed, start).unwrap().0, log::Level::Warn);
+        assert!(!send.due(later(10)));
     }
 }
