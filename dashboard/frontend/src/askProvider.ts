@@ -14,6 +14,12 @@ export interface Provider {
   read: (status: number, body: unknown) => HostedReply;
 }
 
+/** The message of an error reply, or nothing. */
+function errorMessage(body: unknown): string {
+  const error = typeof body === "object" && body !== null ? (body as { error?: { message?: unknown } }).error : undefined;
+  return typeof error?.message === "string" ? error.message : "";
+}
+
 /** The user turn, as the server writes it for the owner's key. */
 export function promptText(question: string, earlier: readonly Earlier[]): string {
   const lines = earlier.map((held) => `- ${JSON.stringify(held.question.trim())} read as: ${held.read_as.trim()}`);
@@ -49,6 +55,8 @@ export const anthropic: Provider = {
   }),
   read: (status, body) => {
     if (status === 401 || status === 403) return { kind: "failed", reason: "badkey" };
+    // A model id the provider does not know comes back as not found, or as a request naming the model.
+    if (status === 404 || (status === 400 && /model/i.test(errorMessage(body)))) return { kind: "failed", reason: "badmodel" };
     if (status === 429 || status >= 500) return { kind: "failed", reason: "busy" };
     if (status < 200 || status >= 300) return { kind: "failed", reason: "provider" };
     const fields = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};

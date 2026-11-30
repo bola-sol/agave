@@ -133,7 +133,7 @@ const PAGES: { page: Page; label: string; short?: string }[] = [
 /** Anchors rather than buttons, so a page can open in a new tab; the click is
  *  still handled to avoid a reload. */
 function Nav({ page, onSelect }: { page: Page; onSelect: (page: Page) => void }) {
-  // The Ask tab is there only where a hosted model or the browser's own can answer.
+  // The Ask tab is there where a hosted model or the browser's own can answer, or a viewer may give a key.
   const nano = tabShown(useAskModel().state);
   const viewerKeys = useViewerKeysAllowed();
   const ask = useHosted() !== null || nano || viewerKeys;

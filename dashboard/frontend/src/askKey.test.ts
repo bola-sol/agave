@@ -70,4 +70,26 @@ describe("viewer key", () => {
     expect(() => saveKey({ key: "sk-ant-session1", model: "claude-opus-5-5", remembered: true })).not.toThrow();
     expect(() => forgetKey()).not.toThrow();
   });
+
+  it("drops a key another tab forgot", async () => {
+    const handlers: ((event: StorageEvent) => void)[] = [];
+    local.setItem("agave-dashboard-ask-key", JSON.stringify({ key: "sk-ant-device12", model: "claude-opus-5-5" }));
+    vi.stubGlobal("window", {
+      sessionStorage: session,
+      localStorage: local,
+      addEventListener: (_: string, handler: (event: StorageEvent) => void) => handlers.push(handler),
+      removeEventListener: () => undefined,
+    });
+    vi.resetModules();
+    const { current, onKeyChange } = await load();
+    expect(current()?.key).toBe("sk-ant-device12");
+    let heard = 0;
+    onKeyChange(() => {
+      heard += 1;
+    });
+    local.removeItem("agave-dashboard-ask-key");
+    handlers[0]({ key: "agave-dashboard-ask-key" } as StorageEvent);
+    expect(current()).toBeNull();
+    expect(heard).toBe(1);
+  });
 });
