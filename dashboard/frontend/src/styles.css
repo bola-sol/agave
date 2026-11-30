@@ -12363,7 +12363,7 @@ body {
   fill: var(--text-dim);
 }
 
-/* One line held for the readout, so the chart below does not move as values come and go. */
+/* Two lines held for the readout, so the chart below does not move as values come and go. */
 .ask-readout {
   display: flex;
   flex-wrap: wrap;
