@@ -117,6 +117,8 @@ pub struct SlotHistory {
     rows: Vec<(Slot, PackedSlot)>,
     /// Slots below this were replayed while catching up after a start.
     live_from: Slot,
+    /// The highest slot written this run.
+    newest: Slot,
 }
 
 impl SlotHistory {
@@ -124,6 +126,7 @@ impl SlotHistory {
         Self {
             rows: vec![(0, PackedSlot::default()); capacity.max(1)],
             live_from: 0,
+            newest: 0,
         }
     }
 
@@ -137,6 +140,11 @@ impl SlotHistory {
 
     pub fn set_live_from(&mut self, slot: Slot) {
         self.live_from = slot;
+    }
+
+    /// The highest slot written this run, or 0 before any.
+    pub fn newest(&self) -> Slot {
+        self.newest
     }
 
     pub fn get(&self, slot: Slot) -> Option<&PackedSlot> {
@@ -269,6 +277,7 @@ impl SlotHistory {
                 }
             }
             *cell = (slot, row);
+            self.newest = self.newest.max(slot);
             taken = taken.saturating_add(1);
         }
         taken
@@ -361,6 +370,7 @@ impl SlotHistory {
     }
 
     fn row(&mut self, slot: Slot) -> &mut PackedSlot {
+        self.newest = self.newest.max(slot);
         let index = self.index(slot);
         let held = &mut self.rows[index];
         if held.0 != slot {
