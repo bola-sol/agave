@@ -1,10 +1,11 @@
 /** Which point of an Ask chart a pointer, a touch or the arrow keys pick. Fractions run from nought
  *  to one across the plot, left to right and top to bottom. */
 
-/** The line's point nearest a fraction across, skipping spans without a reading. */
+/** The line's point nearest a fraction across, skipping spans without a reading; none off the
+ *  drawing, as over the tick labels beside it. */
 export function nearestIndex(fraction: number, values: readonly (number | null)[]): number | null {
-  if (values.length === 0) return null;
-  const at = Math.round(Math.min(1, Math.max(0, fraction)) * (values.length - 1));
+  if (values.length === 0 || fraction < 0 || fraction > 1) return null;
+  const at = Math.round(fraction * (values.length - 1));
   for (let offset = 0; offset < values.length; offset += 1) {
     if (values[at - offset] != null) return at - offset;
     if (values[at + offset] != null) return at + offset;
@@ -12,10 +13,10 @@ export function nearestIndex(fraction: number, values: readonly (number | null)[
   return null;
 }
 
-/** The bar under a fraction across, bars spaced evenly. */
+/** The bar under a fraction across, bars spaced evenly; none off the drawing. */
 export function barIndex(fraction: number, count: number): number | null {
-  if (count === 0) return null;
-  return Math.min(count - 1, Math.max(0, Math.floor(fraction * count)));
+  if (count === 0 || fraction < 0 || fraction > 1) return null;
+  return Math.min(count - 1, Math.floor(fraction * count));
 }
 
 /** The point nearest a place on the plot, by distance on screen, or null past `reach` pixels. */
