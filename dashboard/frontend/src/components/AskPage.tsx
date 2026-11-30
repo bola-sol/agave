@@ -62,10 +62,10 @@ import {
 import {
   askHosted,
   askWithKey,
+  earlierOn,
   hostedOff,
   modelName,
   useHosted,
-  earlierOn,
   useViewerKeysAllowed,
   withEarlier,
   type EarlierHeld,
@@ -174,7 +174,10 @@ const DECLINED: Record<Decline, Answered> = {
 export function AskPage(): ReactElement {
   const model = useAskModel();
   const hosted = useHosted();
-  const allowed = useViewerKeysAllowed();
+  const viewerKeys = useViewerKeysAllowed();
+  const allowed = viewerKeys === true;
+  // Said not used only once the server has answered, so a key in use is never offered for forgetting.
+  const unused = viewerKeys === false;
   const viewer = useViewerKey();
   // A viewer's own key comes first, then the owner's, then Chrome's model.
   const mine = allowed ? viewer : null;
@@ -369,7 +372,7 @@ export function AskPage(): ReactElement {
         <section className="card ask-box">
           <h2 className="card-title">Ask</h2>
           <p className="ask-plain">Ask needs the language model built into desktop Chrome, which this browser does not offer.</p>
-          {viewer && <UnusedKey />}
+          {unused && viewer && <UnusedKey />}
         </section>
       </div>
     );
@@ -410,7 +413,7 @@ export function AskPage(): ReactElement {
           <p className="ask-plain">Add an Anthropic key below to ask from this browser.</p>
         )}
         {allowed && <KeySettings held={viewer} />}
-        {!allowed && viewer && <UnusedKey />}
+        {unused && viewer && <UnusedKey />}
       </section>
       <div className="ask-answers" ref={answers}>
         {items.map((item) => (
