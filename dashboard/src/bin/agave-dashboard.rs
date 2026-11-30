@@ -49,6 +49,8 @@ Usage: agave-dashboard --ledger <DIR> [OPTIONS]
   --ask-model <ID>       The model asked [default: claude-opus-5-5]
   --ask-daily-requests <N>  Questions answered a UTC day across every viewer [default: 500]
   --ask-daily-tokens <N>    Tokens spent a UTC day across every viewer [default: 2000000]
+  --ask-viewer-keys      Let a viewer give the Ask page their own Anthropic key, which their browser
+                         sends to Anthropic directly; the page's security policy then allows it
   --ask-client-header <NAME>  A header the proxy sets (not appends to) with each viewer's address;
                          read only from a loopback peer. Without it proxied viewers share one limit
   -h, --help             Print this";
@@ -65,6 +67,7 @@ struct Args {
     report: Duration,
     set_event_filter: bool,
     ask: Option<AskArgs>,
+    ask_viewer_keys: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -91,6 +94,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
     let mut ask_daily_requests = None;
     let mut ask_daily_tokens = None;
     let mut ask_client_header = None;
+    let mut ask_viewer_keys = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         // `--flag=value` as well as `--flag value`.
@@ -137,6 +141,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
                 set_event_filter = false;
             }
             "--ask-key-file" => ask_key_file = Some(PathBuf::from(value("--ask-key-file")?)),
+            "--ask-viewer-keys" => {
+                if inline.is_some() {
+                    return Err("--ask-viewer-keys takes no value".to_string());
+                }
+                ask_viewer_keys = true;
+            }
             "--ask-model" => {
                 let model = value("--ask-model")?;
                 let fits = !model.is_empty()
@@ -205,6 +215,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, St
         report: Duration::from_secs(report_secs.max(1)),
         set_event_filter,
         ask,
+        ask_viewer_keys,
     }))
 }
 
@@ -307,6 +318,7 @@ fn main() -> ExitCode {
         .allowed_hosts
         .extend(args.allowed_hosts.iter().cloned());
     config.history_dir = args.history_dir.clone();
+    config.ask_viewer_keys = args.ask_viewer_keys;
     if let Some(ask) = &args.ask {
         let key = match read_ask_key(&ask.key_file) {
             Ok(key) => key,
@@ -569,6 +581,7 @@ mod tests {
         assert!(args.allowed_hosts.is_empty());
         assert_eq!(args.history_dir, None);
         assert_eq!(args.ask, None);
+        assert!(!args.ask_viewer_keys);
         assert!(parsed(&[]).unwrap_err().starts_with("--ledger is required"));
     }
 
@@ -644,6 +657,16 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn test_viewer_keys_need_no_owner_key_and_take_no_value() {
+        let args = parsed(&["--ledger", "/l", "--ask-viewer-keys"])
+            .unwrap()
+            .unwrap();
+        assert!(args.ask_viewer_keys);
+        assert_eq!(args.ask, None);
+        assert!(parsed(&["--ledger", "/l", "--ask-viewer-keys=yes"]).is_err());
     }
 
     #[test]

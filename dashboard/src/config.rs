@@ -19,6 +19,8 @@ pub struct DashboardConfig {
     pub history_dir: Option<PathBuf>,
     /// The owner's key for a hosted model on the Ask page; no call goes out without it.
     pub ask: Option<AskConfig>,
+    /// The Ask page may take a viewer's own key and call Anthropic from their browser.
+    pub ask_viewer_keys: bool,
 }
 
 impl DashboardConfig {
@@ -30,6 +32,7 @@ impl DashboardConfig {
             commission_bps: None,
             history_dir: None,
             ask: None,
+            ask_viewer_keys: false,
         }
     }
 }

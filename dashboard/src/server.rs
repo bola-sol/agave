@@ -138,6 +138,8 @@ pub struct Handles {
     pub host: Arc<RwLock<HostHistory>>,
     /// Only when the owner gave a key for a hosted model.
     pub ask: Option<Arc<Ask>>,
+    /// The page may call Anthropic with a key the viewer gives.
+    pub viewer_keys: bool,
 }
 
 pub async fn serve(listener: TcpListener, handles: Handles, allowed_hosts: Arc<[String]>) {
@@ -216,7 +218,7 @@ async fn handle(
                 .await
                 .map_err(ConnectionError::from);
         }
-        serve_http(socket, &head)
+        serve_http(socket, &head, handles.viewer_keys)
             .await
             .map_err(ConnectionError::from)
     }
@@ -330,7 +332,7 @@ fn request_path(head: &str) -> &str {
         .unwrap_or("/")
 }
 
-async fn serve_http(mut socket: TcpStream, head: &str) -> io::Result<()> {
+async fn serve_http(mut socket: TcpStream, head: &str, viewer_keys: bool) -> io::Result<()> {
     let path = request_path(head);
     let is_read = head.starts_with("GET ") || head.starts_with("HEAD ");
 
@@ -372,7 +374,12 @@ async fn serve_http(mut socket: TcpStream, head: &str) -> io::Result<()> {
             }
         };
 
-    let response = response_head(status, content_type, body.len(), immutable, coding);
+    let policy = if viewer_keys {
+        VIEWER_KEY_HEADERS
+    } else {
+        SECURITY_HEADERS
+    };
+    let response = response_head_with(status, content_type, body.len(), immutable, coding, policy);
     write_and_close(&mut socket, response.as_bytes(), body).await
 }
 
@@ -501,23 +508,35 @@ fn accepts_gzip(head: &str) -> bool {
     })
 }
 
+/// The security headers with `connect-src` set to `$connect`.
+macro_rules! security_headers {
+    ($connect:literal) => {
+        concat!(
+            "content-security-policy:",
+            " default-src 'none';",
+            " script-src 'self' 'unsafe-inline';",
+            " style-src 'self' 'unsafe-inline';",
+            " img-src 'self' data: https:;",
+            " manifest-src 'self';",
+            " connect-src ",
+            $connect,
+            ";",
+            " font-src 'self';",
+            " base-uri 'none';",
+            " form-action 'none';",
+            " frame-ancestors 'self'\r\n",
+            "x-content-type-options: nosniff\r\n",
+            "referrer-policy: no-referrer\r\n",
+        )
+    };
+}
+
 /// Sent with every response. `img-src` allows https for validator icons; `manifest-src` lets a
 /// phone install the page; the inline script and style are index.html's theme stamp and splash.
-const SECURITY_HEADERS: &str = concat!(
-    "content-security-policy:",
-    " default-src 'none';",
-    " script-src 'self' 'unsafe-inline';",
-    " style-src 'self' 'unsafe-inline';",
-    " img-src 'self' data: https:;",
-    " manifest-src 'self';",
-    " connect-src 'self';",
-    " font-src 'self';",
-    " base-uri 'none';",
-    " form-action 'none';",
-    " frame-ancestors 'self'\r\n",
-    "x-content-type-options: nosniff\r\n",
-    "referrer-policy: no-referrer\r\n",
-);
+const SECURITY_HEADERS: &str = security_headers!("'self'");
+
+/// With `--ask-viewer-keys`, the page may also call Anthropic itself with a key the viewer gives.
+const VIEWER_KEY_HEADERS: &str = security_headers!("'self' https://api.anthropic.com");
 
 /// `coding` holds the content-encoding and vary lines, empty for a body with one form.
 fn response_head(
@@ -526,6 +545,25 @@ fn response_head(
     len: usize,
     immutable: bool,
     coding: &str,
+) -> String {
+    response_head_with(
+        status,
+        content_type,
+        len,
+        immutable,
+        coding,
+        SECURITY_HEADERS,
+    )
+}
+
+/// As `response_head`, with `policy` in place of the usual security headers.
+fn response_head_with(
+    status: u16,
+    content_type: &str,
+    len: usize,
+    immutable: bool,
+    coding: &str,
+    policy: &str,
 ) -> String {
     let reason = match status {
         400 => "Bad Request",
@@ -546,7 +584,7 @@ fn response_head(
     };
     format!(
         "HTTP/1.1 {status} {reason}\r\ncontent-type: {content_type}\r\ncontent-length: \
-         {len}\r\ncache-control: {cache}\r\n{coding}{SECURITY_HEADERS}connection: close\r\n\r\n"
+         {len}\r\ncache-control: {cache}\r\n{coding}{policy}connection: close\r\n\r\n"
     )
 }
 
@@ -1128,7 +1166,11 @@ fn answer(
                 "ask",
                 "status",
                 id,
-                &serde_json::json!({ "hosted": model.is_some(), "model": model }),
+                &serde_json::json!({
+                    "hosted": model.is_some(),
+                    "model": model,
+                    "viewer_keys": handles.viewer_keys,
+                }),
             )
         }
         ("rewind", "range") => {
@@ -1200,6 +1242,7 @@ mod tests {
             rewind: None,
             host: Arc::default(),
             ask: None,
+            viewer_keys: false,
         }
     }
 
@@ -1801,6 +1844,61 @@ mod tests {
             );
             assert!(head.ends_with("\r\n\r\n"), "no header terminator");
         }
+    }
+
+    #[test]
+    fn test_only_viewer_keys_let_the_page_reach_anthropic() {
+        assert!(SECURITY_HEADERS.contains(" connect-src 'self'; "));
+        assert!(!SECURITY_HEADERS.contains("anthropic"));
+        assert!(VIEWER_KEY_HEADERS.contains(" connect-src 'self' https://api.anthropic.com; "));
+        assert_eq!(
+            VIEWER_KEY_HEADERS.replace(" https://api.anthropic.com", ""),
+            SECURITY_HEADERS
+        );
+    }
+
+    #[tokio::test]
+    async fn test_the_page_carries_the_viewer_key_policy_only_with_the_flag() {
+        for viewer_keys in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let handles = Handles {
+                    viewer_keys,
+                    ..handles()
+                };
+                handle(
+                    socket,
+                    handles,
+                    Limits::new(),
+                    &["dash.example".to_string()],
+                )
+                .await
+            });
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            client
+                .write_all(b"GET / HTTP/1.1\r\nHost: dash.example\r\n\r\n")
+                .await
+                .unwrap();
+            let mut reply = String::new();
+            let _ = client.read_to_string(&mut reply).await;
+            server.await.unwrap().unwrap();
+            assert_eq!(
+                reply.contains("https://api.anthropic.com"),
+                viewer_keys,
+                "{reply}"
+            );
+        }
+        let reply = respond(
+            br#"{"topic":"ask","key":"status","id":7}"#,
+            &Handles {
+                viewer_keys: true,
+                ..handles()
+            },
+        )
+        .unwrap();
+        assert!(reply.contains(r#""viewer_keys":true"#), "{reply}");
     }
 
     #[test]

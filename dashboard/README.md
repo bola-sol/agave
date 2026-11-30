@@ -98,6 +98,22 @@ not add to one the viewer sent: the dashboard reads it only from a loopback
 peer, takes its last line and the last address in a list, and counts IPv6
 viewers by their /64.
 
+### Viewers' own keys
+
+```bash
+agave-dashboard --ledger <LEDGER> --ask-viewer-keys
+```
+
+With `--ask-viewer-keys`, the Ask card offers a viewer a place to give their own
+Anthropic key. Their browser then sends questions straight to Anthropic with it,
+billed to them; the dashboard's server never sees the key or the questions, and
+the owner's daily allowance does not apply. A viewer's key comes before the
+owner's, which comes before Chrome's model. The key is kept for the browser
+session, or on the device when the viewer asks, and the card can forget it. The
+flag needs no `--ask-key-file`, and it adds `https://api.anthropic.com` to the
+page's `connect-src`, which stays `'self'` without it. A viewer who gives a key
+trusts whoever serves the page with it, so the card says who that is.
+
 ### What the server does on its own
 
 - **Checks `Host`** against the list above before serving anything, so a name
@@ -111,7 +127,8 @@ viewers by their /64.
   over its own cap gets a 503.
 - **Sends a content security policy** that permits no external code, styles,
   fonts or connections. Images are the one exception, because validator icons
-  come from URLs operators publish on chain, and those are limited to `https`.
+  come from URLs operators publish on chain, and those are limited to `https`;
+  `--ask-viewer-keys` adds Anthropic's API to the connections allowed.
 - **Bounds the work a caller can cause**: 8 KB request heads, 4 KB client
   messages, a 10s header timeout and a 15s write timeout.
 - **Takes Ask questions only from its own page**: `POST /ask` needs a
@@ -314,7 +331,7 @@ delay falls in a range, from the figures each ten-second handoff summary keeps,
 `cluster.charts` for the Cluster page, gathered on the first ask and then
 every fifteen seconds only while it is being asked for, `rewind.range` for the
 recorded segments, `rewind.read` for one recorded block, decoded off the
-async threads and two at a time, and `ask.status` for whether a hosted model
+async threads and two at a time, and `ask.status` for whether a hosted model, or a viewer's own key,
 answers the Ask page, and which.
 
 A client that offers the `deflate` websocket subprotocol is sent every message

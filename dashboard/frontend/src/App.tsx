@@ -17,7 +17,7 @@ import { ClusterPage } from "./components/ClusterPage";
 import { GossipStakeCard } from "./components/GossipStakeCard";
 import { MissesPanel } from "./components/MissesPanel";
 import { SlotStrip } from "./components/SlotStrip";
-import { useHosted } from "./askHosted";
+import { useHosted, useViewerKeysAllowed } from "./askHosted";
 import { tabShown, useAskModel } from "./askModel";
 import { HOME, plainClick, routeAddress, useRoute, type Page } from "./route";
 import { useRewindGeneration, useStore } from "./useStore";
@@ -135,7 +135,8 @@ const PAGES: { page: Page; label: string; short?: string }[] = [
 function Nav({ page, onSelect }: { page: Page; onSelect: (page: Page) => void }) {
   // The Ask tab is there only where a hosted model or the browser's own can answer.
   const nano = tabShown(useAskModel().state);
-  const ask = useHosted() !== null || nano;
+  const viewerKeys = useViewerKeysAllowed();
+  const ask = useHosted() !== null || nano || viewerKeys;
   return (
     <nav className="nav" aria-label="Pages">
       {PAGES.filter((entry) => entry.page !== "ask" || ask).map((entry) => (
