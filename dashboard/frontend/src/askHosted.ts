@@ -3,8 +3,7 @@
  *  key. Either way the page checks the call and runs it. */
 
 import { useEffect, useSyncExternalStore } from "react";
-import type { Provider } from "./askProvider";
-import { readCall, type Called } from "./askSpec";
+import type { Called } from "./askSpec";
 import type { Store } from "./store";
 import { useRequests } from "./useStore";
 
@@ -27,7 +26,9 @@ export type HostedFailure =
   | "badkey"
   | "badmodel";
 
-export type HostedReply = Called | { kind: "failed"; reason: HostedFailure } | { kind: "stopped" };
+export type Failed = { kind: "failed"; reason: HostedFailure } | { kind: "stopped" };
+
+export type HostedReply = Called | Failed;
 
 /** An earlier question and how it was read, so a follow-up can lean on it. */
 export interface Earlier {
@@ -73,16 +74,18 @@ const ERRORS: Readonly<Record<string, HostedFailure>> = {
   limited: "limited",
   busy: "busy",
   off: "off",
+  // The server no longer holds the conversation, as after a restart.
+  expired: "busy",
 };
 
 /** One request with the page's wait and the viewer's stop, read by `read`; never throws. */
-async function timed(
+export async function timed<T>(
   send: typeof fetch,
   url: string,
   init: RequestInit,
   stop: AbortSignal,
-  read: (status: number, body: unknown) => HostedReply,
-): Promise<HostedReply> {
+  read: (status: number, body: unknown) => T | Failed,
+): Promise<T | Failed> {
   const controller = new AbortController();
   let slow = false;
   const timer = setTimeout(() => {
@@ -105,40 +108,10 @@ async function timed(
   }
 }
 
-/** One question through this dashboard, on the owner's key. */
-export function askHosted(
-  question: string,
-  earlier: readonly Earlier[],
-  stop: AbortSignal,
-  send: typeof fetch = fetch,
-): Promise<HostedReply> {
-  const init = {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ question, earlier }),
-  };
-  return timed(send, "/ask", init, stop, (code, body) => {
-    const fields = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
-    if (code < 200 || code >= 300) {
-      return { kind: "failed", reason: (typeof fields.error === "string" && ERRORS[fields.error]) || "provider" };
-    }
-    if (fields.stop === "refusal") return { kind: "failed", reason: "refused" };
-    return readCall(fields.call) ?? { kind: "failed", reason: "unclear" };
-  });
-}
-
-/** One question from this browser straight to the provider, on the viewer's own key. */
-export function askWithKey(
-  provider: Provider,
-  question: string,
-  earlier: readonly Earlier[],
-  key: string,
-  model: string,
-  stop: AbortSignal,
-  send: typeof fetch = fetch,
-): Promise<HostedReply> {
-  const { url, init } = provider.request(question, earlier, key, model);
-  return timed(send, url, init, stop, provider.read);
+/** The server's refusals, by the error it names. */
+export function refusalOf(body: unknown): HostedFailure {
+  const error = typeof body === "object" && body !== null ? (body as { error?: unknown }).error : undefined;
+  return (typeof error === "string" && ERRORS[error]) || "provider";
 }
 
 /** Whether the server holds a key for a hosted model, asked once a connection opens. */
