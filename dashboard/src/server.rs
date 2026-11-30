@@ -2137,8 +2137,8 @@ mod tests {
 
     fn ask_post(origin: &str, kind: &str, body: &str) -> String {
         format!(
-            "POST /ask HTTP/1.1\r\nHost: dash.example\r\n{origin}Content-Type: {kind}\r\nContent-Length: \
-             {}\r\n\r\n{body}",
+            "POST /ask HTTP/1.1\r\nHost: dash.example\r\n{origin}Content-Type: \
+             {kind}\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         )
     }
