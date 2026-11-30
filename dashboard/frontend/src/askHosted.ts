@@ -195,7 +195,8 @@ export function useHosted(): string | null {
   return held?.hosted ? held.model : null;
 }
 
-/** Whether the owner lets viewers give their own key. */
-export function useViewerKeysAllowed(): boolean {
-  return useStatus()?.viewerKeys === true;
+/** Whether the owner lets viewers give their own key, or null until the server has said. */
+export function useViewerKeysAllowed(): boolean | null {
+  const held = useStatus();
+  return held === null ? null : held.viewerKeys;
 }
