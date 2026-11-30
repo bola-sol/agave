@@ -12051,6 +12051,21 @@ body {
   gap: 8px;
 }
 
+/* Beside nothing that stretches them, as the box does in the ask form. */
+.ask-key-actions .ask-send {
+  padding: 6px 16px;
+}
+
+.ask-key-forget {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text-dim);
+  text-decoration: underline dotted;
+  cursor: pointer;
+}
+
 .ask-key-note {
   grid-column: 1 / -1;
   margin: 0;

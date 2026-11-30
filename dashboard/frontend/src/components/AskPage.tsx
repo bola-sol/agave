@@ -65,9 +65,12 @@ import {
   hostedOff,
   modelName,
   useHosted,
+  earlierOn,
   useViewerKeysAllowed,
-  type Earlier,
+  withEarlier,
+  type EarlierHeld,
   type HostedFailure,
+  type Route,
 } from "../askHosted";
 import { fits, forgetKey, saveKey, useViewerKey, type ViewerKey } from "../askKey";
 import { anthropic } from "../askProvider";
@@ -182,7 +185,7 @@ export function AskPage(): ReactElement {
   const stop = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const answers = useRef<HTMLDivElement>(null);
-  const earlier = useRef<Earlier[]>([]);
+  const earlier = useRef<EarlierHeld>({ route: null, list: [] });
 
   const nano = model.state === "ready";
   const ready = remote !== null || nano;
@@ -230,9 +233,11 @@ export function AskPage(): ReactElement {
       return;
     }
     const began = performance.now();
+    const route: Route = mine ? "viewer" : "owner";
+    const before = earlierOn(earlier.current, route);
     const asked = mine
-      ? askWithKey(anthropic, request, earlier.current, mine.key, mine.model, controller.signal)
-      : askHosted(request, earlier.current, controller.signal);
+      ? askWithKey(anthropic, request, before, mine.key, mine.model, controller.signal)
+      : askHosted(request, before, controller.signal);
     void asked.then((reply) => {
       if (reply.kind === "stopped") {
         settle(null);
@@ -256,7 +261,7 @@ export function AskPage(): ReactElement {
         settle({ kind: "none" });
         return;
       }
-      earlier.current = [...earlier.current, { question: request, read_as: readAsLine(spec) }].slice(-MAX_EARLIER);
+      earlier.current = withEarlier(earlier.current, route, { question: request, read_as: readAsLine(spec) }, MAX_EARLIER);
       const millis = performance.now() - began;
       settle({
         kind: "charts",
@@ -364,6 +369,7 @@ export function AskPage(): ReactElement {
         <section className="card ask-box">
           <h2 className="card-title">Ask</h2>
           <p className="ask-plain">Ask needs the language model built into desktop Chrome, which this browser does not offer.</p>
+          {viewer && <UnusedKey />}
         </section>
       </div>
     );
@@ -404,6 +410,7 @@ export function AskPage(): ReactElement {
           <p className="ask-plain">Add an Anthropic key below to ask from this browser.</p>
         )}
         {allowed && <KeySettings held={viewer} />}
+        {!allowed && viewer && <UnusedKey />}
       </section>
       <div className="ask-answers" ref={answers}>
         {items.map((item) => (
@@ -431,6 +438,18 @@ function ModelPill({ remote, yours, chrome }: { remote: string | null; yours: bo
     <span className="ask-model" title={where}>
       {label}
     </span>
+  );
+}
+
+/** A key kept from a visit when viewers could give one, which this dashboard no longer takes. */
+function UnusedKey(): ReactElement {
+  return (
+    <p className="ask-plain ask-key-unused">
+      An Anthropic key kept in this browser is not used here.{" "}
+      <button type="button" className="ask-key-forget" onClick={forgetKey}>
+        Forget it
+      </button>
+    </p>
   );
 }
 
@@ -575,6 +594,7 @@ const PLAIN: Record<"asking" | "why" | "none" | "offtopic" | "timeout" | "model"
   provider: "The hosted model did not answer.",
   slow: "The hosted model took too long.",
   badkey: "Anthropic refused this key; check it in the key settings above.",
+  badmodel: "Anthropic does not offer this model to this key; check it in the key settings above.",
 };
 
 type Loaded =

@@ -73,10 +73,24 @@ export function forgetKey(): void {
   publish(null);
 }
 
+/** Another tab's save or forget reaches this one, so a forgotten key is not kept on here. */
+function heardFromAnotherTab(event: StorageEvent): void {
+  if (event.key !== KEY && event.key !== null) return;
+  held = undefined;
+  publish(current());
+}
+
 const subscribe = (listener: () => void): (() => void) => {
+  if (listeners.size === 0) window.addEventListener("storage", heardFromAnotherTab);
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) window.removeEventListener("storage", heardFromAnotherTab);
+  };
 };
+
+/** For a test: hears changes as the hook does. */
+export const onKeyChange = subscribe;
 
 export function useViewerKey(): ViewerKey | null {
   return useSyncExternalStore(subscribe, current, current);
