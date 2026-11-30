@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { askHosted, HOSTED_TIMEOUT_MS, modelName } from "./askHosted";
+import { askHosted, askWithKey, earlierOn, HOSTED_TIMEOUT_MS, modelName, withEarlier } from "./askHosted";
+import { anthropic } from "./askProvider";
 
 const answer = {
   name: "answer",
@@ -96,5 +97,52 @@ describe("modelName", () => {
     expect(modelName("claude-opus-4-20250514")).toBe("Claude Opus 4");
     expect(modelName("claude-sonnet-4-5-20250929")).toBe("Claude Sonnet 4.5");
     expect(modelName("some-other-model")).toBe("some-other-model");
+  });
+});
+
+describe("earlier questions", () => {
+  it("are kept per route, so a viewer's never go to the server", () => {
+    let held = withEarlier({ route: null, list: [] }, "viewer", { question: "fees", read_as: "fees" }, 3);
+    held = withEarlier(held, "viewer", { question: "tips", read_as: "tips" }, 3);
+    expect(earlierOn(held, "viewer").map((entry) => entry.question)).toEqual(["fees", "tips"]);
+    expect(earlierOn(held, "owner")).toEqual([]);
+    held = withEarlier(held, "owner", { question: "replay", read_as: "replay" }, 3);
+    expect(earlierOn(held, "owner").map((entry) => entry.question)).toEqual(["replay"]);
+    expect(earlierOn(held, "viewer")).toEqual([]);
+  });
+
+  it("keep the newest few", () => {
+    let held = { route: null, list: [] } as Parameters<typeof earlierOn>[0];
+    for (const question of ["a", "b", "c", "d"]) held = withEarlier(held, "owner", { question, read_as: question }, 3);
+    expect(earlierOn(held, "owner").map((entry) => entry.question)).toEqual(["b", "c", "d"]);
+  });
+});
+
+describe("askWithKey", () => {
+  it("calls the provider from the browser with the viewer's key and reads its reply", async () => {
+    const send = vi.fn(
+      replying(200, {
+        stop_reason: "tool_use",
+        content: [{ type: "tool_use", ...answer }],
+      }),
+    );
+    const reply = await askWithKey(anthropic, "fees", [], "sk-ant-viewer", "claude-opus-5-5", new AbortController().signal, send);
+    expect(reply.kind).toBe("answer");
+    const [url, init] = send.mock.calls[0];
+    expect(url).toBe("https://api.anthropic.com/v1/messages");
+    expect(new Headers(init?.headers).get("x-api-key")).toBe("sk-ant-viewer");
+    expect(send.mock.calls.some(([target]) => String(target) === "/ask")).toBe(false);
+  });
+
+  it("says a refused key or an unknown model", async () => {
+    const signal = new AbortController().signal;
+    expect(await askWithKey(anthropic, "q", [], "sk-ant-bad", "claude-opus-5-5", signal, replying(401, {}))).toEqual({
+      kind: "failed",
+      reason: "badkey",
+    });
+    expect(await askWithKey(anthropic, "q", [], "sk-ant-ok", "nope", signal, replying(404, {}))).toEqual({
+      kind: "failed",
+      reason: "badmodel",
+    });
   });
 });

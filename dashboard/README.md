@@ -112,7 +112,8 @@ owner's, which comes before Chrome's model. The key is kept for the browser
 session, or on the device when the viewer asks, and the card can forget it. The
 flag needs no `--ask-key-file`, and it adds `https://api.anthropic.com` to the
 page's `connect-src`, which stays `'self'` without it. A viewer who gives a key
-trusts whoever serves the page with it, so the card says who that is.
+trusts whoever serves the page with it, which the card's note says. A key kept
+on a device is not used where the flag is off, and the card offers to forget it.
 
 ### What the server does on its own
 
