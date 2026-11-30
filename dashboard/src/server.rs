@@ -5,6 +5,7 @@
 use {
     crate::{
         ask::{self, Ask, client_of},
+        ask_tools::{self, Records},
         collect::{EpochInfo, Replies},
         history::SlotHistory,
         host_history::{HostHistory, MAX_SERIES as MAX_HOST_SERIES, SeriesKey},
@@ -58,6 +59,9 @@ static DEFLATES: Semaphore = Semaphore::const_new(1);
 
 /// Four hosted-model calls at a time across every connection; each waits seconds on the provider.
 static ASKS: Semaphore = Semaphore::const_new(4);
+
+/// Two record reads for a hosted model at a time across every connection, on the blocking pool.
+pub(crate) static ASK_TOOLS: Semaphore = Semaphore::const_new(2);
 
 /// A question and three earlier ones with how they were read, in three-byte characters.
 const MAX_ASK_BODY: usize = 8192;
@@ -214,7 +218,7 @@ async fn handle(
         socket.read_exact(&mut consumed).await?;
         if head.starts_with("POST ") && request_path(&head) == ASK_PATH {
             let peer = socket.peer_addr()?.ip();
-            return serve_ask(socket, &head, &consumed, peer, handles.ask)
+            return serve_ask(socket, &head, &consumed, peer, handles)
                 .await
                 .map_err(ConnectionError::from);
         }
@@ -390,9 +394,9 @@ async fn serve_ask(
     head: &str,
     consumed: &[u8],
     peer: IpAddr,
-    ask: Option<Arc<Ask>>,
+    handles: Handles,
 ) -> io::Result<()> {
-    let (status, body) = ask_reply(&mut socket, head, consumed, peer, ask).await?;
+    let (status, body) = ask_reply(&mut socket, head, consumed, peer, &handles).await?;
     let body = body.to_string();
     let response = response_head(status, "application/json", body.len(), false, "");
     write_and_close(&mut socket, response.as_bytes(), body.as_bytes()).await
@@ -403,7 +407,7 @@ async fn ask_reply(
     head: &str,
     consumed: &[u8],
     peer: IpAddr,
-    ask: Option<Arc<Ask>>,
+    handles: &Handles,
 ) -> io::Result<ask::Reply> {
     let Some(length) = header(head, "content-length").and_then(|value| value.parse::<usize>().ok())
     else {
@@ -426,7 +430,7 @@ async fn ask_reply(
     timeout(REQUEST_TIMEOUT, socket.read_exact(&mut body[start.len()..]))
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ask body"))??;
-    let Some(ask) = ask else {
+    let Some(ask) = handles.ask.clone() else {
         return Ok(ask::refusal(404, "off"));
     };
     if header(head, "origin").is_none() || !origin_is_allowed(head) {
@@ -449,7 +453,22 @@ async fn ask_reply(
         peer,
         ask.client_header().and_then(|name| last_header(head, name)),
     );
-    Ok(ask.answer(client, &body, timestamp()).await)
+    Ok(ask.answer(client, &body, timestamp(), handles).await)
+}
+
+impl ask::Reads for Handles {
+    fn read(
+        &self,
+        name: String,
+        input: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = serde_json::Value> + Send>> {
+        let handles = self.clone();
+        Box::pin(async move { run_tool(name, input, &handles).await })
+    }
+
+    fn newest_slot(&self) -> Option<Slot> {
+        self.history.read().ok().map(|history| history.newest())
+    }
 }
 
 /// The last line of a header sent more than once: the one a proxy in front added.
@@ -782,6 +801,8 @@ async fn serve_websocket(
             Some(answer_search(scan, id, params, &handles).await)
         } else if let Some((id, params)) = read_request(&incoming) {
             Some(answer_read(id, params, &handles).await)
+        } else if let Some((id, params)) = tool_request(&incoming) {
+            Some(answer_tool(id, params, &handles).await)
         } else {
             respond(&incoming, &handles)
         };
@@ -983,6 +1004,66 @@ async fn answer_search(
     match found {
         Ok(Some(reply)) => reply,
         _ => encode_with_id("slot", key, id, &()),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ToolParams {
+    name: String,
+    #[serde(default)]
+    input: serde_json::Value,
+}
+
+/// A request to run one of a hosted model's read tools, with its parameters if they parse.
+fn tool_request(payload: &[u8]) -> Option<(Option<u64>, Option<ToolParams>)> {
+    let request: Request = serde_json::from_slice(payload).ok()?;
+    ((request.topic.as_str(), request.key.as_str()) == ("ask", "tool"))
+        .then(|| (request.id, serde_json::from_value(request.params).ok()))
+}
+
+/// One tool's result for a page asking on a viewer's key. Served only where Ask can use a hosted
+/// model, since it is the model the result is for.
+async fn answer_tool(id: Option<u64>, params: Option<ToolParams>, handles: &Handles) -> Message {
+    let reply = |value: &serde_json::Value| encode_with_id("ask", "tool", id, value);
+    if handles.ask.is_none() && !handles.viewer_keys {
+        return reply(&serde_json::json!({ "error": "ask is off" }));
+    }
+    let Some(params) = params else {
+        return reply(&serde_json::json!({ "error": "a tool needs a name and an input" }));
+    };
+    reply(&run_tool(params.name, params.input, handles).await)
+}
+
+/// `{"result": ...}` or `{"error": ...}`, run on the blocking pool two at a time.
+pub(crate) async fn run_tool(
+    name: String,
+    input: serde_json::Value,
+    handles: &Handles,
+) -> serde_json::Value {
+    let Ok(_permit) = ASK_TOOLS.acquire().await else {
+        return serde_json::json!({ "error": "busy" });
+    };
+    let Handles {
+        history,
+        epochs,
+        replies,
+        host,
+        ..
+    } = handles.clone();
+    let ran = spawn_blocking(move || {
+        let records = Records {
+            history: &history,
+            epochs: &epochs,
+            replies: &replies,
+            host: &host,
+        };
+        ask_tools::run(&name, &input, &records, timestamp())
+    })
+    .await;
+    match ran {
+        Ok(Ok(result)) => serde_json::json!({ "result": result }),
+        Ok(Err(error)) => serde_json::json!({ "error": error }),
+        Err(_) => serde_json::json!({ "error": "busy" }),
     }
 }
 
@@ -1258,6 +1339,35 @@ mod tests {
             block_cost_limit: 60_000_000,
             account_cost_limit: 12_000_000,
         }
+    }
+
+    #[tokio::test]
+    async fn test_ask_tool_is_served_only_where_ask_has_a_hosted_model() {
+        let request = br#"{"topic":"ask","key":"tool","id":7,"params":{"name":"slots","input":{"first_slot":3,"count":2}}}"#;
+        let (id, params) = tool_request(request).unwrap();
+        let off = answer_tool(id, params, &handles()).await;
+        assert!(off.contains(r#""id":7"#), "{off}");
+        assert!(off.contains("ask is off"), "{off}");
+
+        let open = Handles {
+            viewer_keys: true,
+            ..handles()
+        };
+        let (id, params) = tool_request(request).unwrap();
+        let served = answer_tool(id, params, &open).await;
+        assert!(served.contains(r#""result""#), "{served}");
+        assert!(served.contains(r#""not_held""#), "{served}");
+        let (id, params) = tool_request(
+            br#"{"topic":"ask","key":"tool","id":8,"params":{"name":"shell","input":{}}}"#,
+        )
+        .unwrap();
+        let refused = answer_tool(id, params, &open).await;
+        assert!(refused.contains("no such tool"), "{refused}");
+        let (id, params) =
+            tool_request(br#"{"topic":"ask","key":"tool","id":9,"params":{}}"#).unwrap();
+        assert!(params.is_none());
+        let bad = answer_tool(id, params, &open).await;
+        assert!(bad.contains("a tool needs a name and an input"), "{bad}");
     }
 
     #[test]
