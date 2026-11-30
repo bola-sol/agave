@@ -67,17 +67,33 @@ by asking. Give the dashboard a key of its own, with a spend limit set in the
 Anthropic Console; that limit is the real stop. The file should be readable
 only by the dashboard's user, and the dashboard warns at start when it is not.
 
-The server writes the model's request itself: a fixed prompt, two tools and at
-most 2,048 output tokens, with the viewer's question and up to three earlier
-ones as the only text from the page. It hands back only the tool call. The
-model never states a figure: it says which series, scope, window and operation
-the question asks for, and the page works the figure out as it does for
-Chrome's model. The page names the model in a pill whose hover says the
-questions go to Anthropic, and each answer's source line says so too.
+The server writes the model's request itself: a fixed prompt, seven read tools,
+two final tools and at most 2,048 output tokens a reply, with the viewer's
+question, up to three earlier ones and the newest slot as the only text from
+the page. The model ends every question with the series, scope, window and
+operation it asks for, or a decline, and the page works the figure out as it
+does for Chrome's model. Nothing the model writes is shown.
+
+For a question about a cause or a past event ("why was our block slow?") the
+model may first read the records, in up to four rounds: slots of the history,
+slot figures over a span, our blocks with their turns and costs, our leader
+slots, the machine's readings, peers in gossip, and our unrewarded votes. What
+it reads only steers what it asks the page to draw, such as a window laid
+around one slot, which the charts mark. The server runs each read itself, keeps
+the conversation for 90 seconds, and hands the page what was read, which the
+answer's source line names. Every read returns numbers, flags, identity keys,
+country codes and client and version labels only; names, addresses, hashes,
+configuration and logs are never among them. These numbers go to Anthropic, and
+any viewer can fetch the same reads through `ask.tool`.
+
+The page names the model in a pill whose hover says the questions go to
+Anthropic, and each answer's source line says so too.
 
 Each viewer gets five questions at once, then one every two minutes, up to 60
-a day. The whole dashboard stops at `--ask-daily-requests` (500) or
-`--ask-daily-tokens` (2,000,000) a UTC day, and the page then falls back to
+a day; a question counts once however many rounds of reads it takes. The whole
+dashboard stops at `--ask-daily-requests` (500) or `--ask-daily-tokens`
+(2,000,000) a UTC day, with tokens read from Anthropic's prompt cache counted at
+a twentieth, and the page then falls back to
 Chrome's model where the browser has one. The counts start again when the
 dashboard restarts. `--ask-model` picks the model (`claude-opus-5-5`). A key
 the API refuses turns the hosted model off until the next start.
@@ -107,7 +123,9 @@ agave-dashboard --ledger <LEDGER> --ask-viewer-keys
 With `--ask-viewer-keys`, the Ask card offers a viewer a place to give their own
 Anthropic key. Their browser then sends questions straight to Anthropic with it,
 billed to them; the dashboard's server never sees the key or the questions, and
-the owner's daily allowance does not apply. A viewer's key comes before the
+the owner's daily allowance does not apply. For a question about a cause the
+browser runs the model's reads through `ask.tool` and sends the results to
+Anthropic itself. A viewer's key comes before the
 owner's, which comes before Chrome's model. The key is kept for the browser
 session, or on the device when the viewer asks, and the card can forget it. The
 flag needs no `--ask-key-file`, and it adds `https://api.anthropic.com` to the
@@ -134,7 +152,9 @@ on a device is not used where the flag is off, and the card offers to forget it.
   messages, a 10s header timeout and a 15s write timeout.
 - **Takes Ask questions only from its own page**: `POST /ask` needs a
   same-origin `Origin` and a JSON body of at most 8 KB, runs four at a time,
-  and answers 404 without `--ask-key-file`.
+  and answers 404 without `--ask-key-file`. A later post of a question names
+  its conversation by a token, and only the viewer who started it can go on
+  with it; the page never sends the model's turns or the reads' results.
 
 ### What it does not do
 
@@ -332,8 +352,10 @@ delay falls in a range, from the figures each ten-second handoff summary keeps,
 `cluster.charts` for the Cluster page, gathered on the first ask and then
 every fifteen seconds only while it is being asked for, `rewind.range` for the
 recorded segments, `rewind.read` for one recorded block, decoded off the
-async threads and two at a time, and `ask.status` for whether a hosted model, or a viewer's own key,
-answers the Ask page, and which.
+async threads and two at a time, `ask.status` for whether a hosted model, or a viewer's own key,
+answers the Ask page, and which, and `ask.tool` for one of the reads a hosted model may ask for
+while answering, served only where Ask has a hosted model, numbers and identity keys only, and run
+off the async threads two at a time.
 
 A client that offers the `deflate` websocket subprotocol is sent every message
 of 512 bytes or more as a binary frame holding the zlib-deflated JSON, which the
