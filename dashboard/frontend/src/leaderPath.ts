@@ -2,14 +2,29 @@
 import { LAND_HEIGHT, LAND_NORTH, LAND_WIDTH } from "./landPath";
 import type { LeaderPath } from "./types";
 
-export type Region = "eu" | "na" | "as" | "other";
-export const REGIONS: readonly Region[] = ["eu", "na", "as", "other"];
+export type Region = "eu" | "na" | "as" | "sa" | "other";
+export const REGIONS: readonly Region[] = ["eu", "na", "as", "sa", "other"];
 export const REGION_NAMES: Record<Region, string> = {
   eu: "Europe",
   na: "North America",
   as: "Asia",
+  sa: "South America",
   other: "Elsewhere",
 };
+/** "Elsewhere" groups the smaller continents; the leading chip names each. */
+const CONTINENT_NAMES: Record<string, string> = {
+  EU: "Europe",
+  NA: "North America",
+  AS: "Asia",
+  SA: "South America",
+  OC: "Oceania",
+  AF: "Africa",
+  AN: "Antarctica",
+};
+
+export function continentName(continent: string | null): string | null {
+  return continent === null ? null : (CONTINENT_NAMES[continent] ?? continent);
+}
 
 export const SLOTS_PER_TURN = 4;
 /** Two registered points, or one and a city's point, this close are one city. */
@@ -41,6 +56,7 @@ export function regionOf(continent: string | null): Region | null {
   if (continent === "EU") return "eu";
   if (continent === "NA") return "na";
   if (continent === "AS") return "as";
+  if (continent === "SA") return "sa";
   return "other";
 }
 
@@ -237,9 +253,14 @@ export function ribbonRuns(turns: readonly number[], places: readonly Placed[], 
   return runs;
 }
 
+/** The slot time the ribbon is laid out by, taken to 50 ms so a jittering measure holds it still. */
+export function ribbonSlotMillis(slotMillis: number): number {
+  return Math.max(50, Math.round(slotMillis / 50) * 50);
+}
+
 /** Turns in the ribbon: about three minutes of turns, fewer on a phone. */
 export function ribbonTurns(slotMillis: number, narrow: boolean): number {
-  const turns = Math.round(180_000 / (SLOTS_PER_TURN * Math.max(50, slotMillis)));
+  const turns = Math.round(180_000 / (SLOTS_PER_TURN * ribbonSlotMillis(slotMillis)));
   return Math.max(30, Math.min(narrow ? 100 : 240, turns));
 }
 
@@ -267,5 +288,6 @@ export function sparkLine(
 }
 
 export function percent(share: number | null): string {
-  return share === null ? "—" : `${Math.round(share * 100)}%`;
+  if (share === null) return "—";
+  return share > 0 && share < 0.005 ? "<1%" : `${Math.round(share * 100)}%`;
 }
