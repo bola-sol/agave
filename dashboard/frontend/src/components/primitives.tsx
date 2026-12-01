@@ -201,17 +201,23 @@ export function Meter({ fraction, children }: { fraction: number; children?: Rea
 export function Section({
   title,
   summary,
+  head,
+  label,
+  className,
   children,
-}: {
-  title: string;
-  summary: ReactNode;
+}: ({ title: string; summary: ReactNode; head?: never; label?: never } | { head: ReactElement; label: string; title?: never; summary?: never }) & {
+  className?: string;
   children: ReactNode;
 }): ReactElement {
   return (
-    <section className="fold is-open is-fixed">
+    <section className={`fold is-open is-fixed${className ? ` ${className}` : ""}`} aria-label={label}>
       <div className="fold-head">
-        <h2 className="fold-title">{title}</h2>
-        <span className="fold-sum">{summary}</span>
+        {head ?? (
+          <>
+            <h2 className="fold-title">{title}</h2>
+            <span className="fold-sum">{summary}</span>
+          </>
+        )}
       </div>
       <div className="fold-body">{children}</div>
     </section>
