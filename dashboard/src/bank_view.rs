@@ -147,6 +147,14 @@ impl Ranks for RankRows {
     }
 }
 
+/// A vote account in an epoch's stakes, with its raw data.
+pub struct EpochVoteAccount<'a> {
+    pub vote: &'a Pubkey,
+    pub identity: &'a Pubkey,
+    pub stake: u64,
+    pub data: &'a [u8],
+}
+
 /// An epoch's stakes as the rewards read them.
 #[derive(Clone)]
 pub struct EpochStakeView {
@@ -191,6 +199,9 @@ pub trait BankView: Send + Sync {
     fn fees(&self) -> FeeTotals;
     fn vote_row(&self, vote: &Pubkey) -> Option<VoteRow>;
     fn for_each_vote_row(&self, each: &mut dyn FnMut(&VoteRow));
+    /// Each vote account in `epoch`'s stakes. A mirror holds no account data and passes none.
+    fn for_each_epoch_vote_account(&self, _epoch: Epoch, _each: &mut dyn FnMut(&EpochVoteAccount)) {
+    }
     fn rank_map(&self, slot: Slot) -> Option<Arc<dyn Ranks>>;
     fn epoch_stakes(&self, epoch: Epoch) -> Option<EpochStakeView>;
     fn epoch_stakes_from_slot(&self, slot: Slot) -> Option<EpochStakeView>;
@@ -302,6 +313,13 @@ macro_rules! forward_bank_view {
             fn for_each_vote_row(&self, each: &mut dyn FnMut(&VoteRow)) {
                 BankView::for_each_vote_row(&**self, each)
             }
+            fn for_each_epoch_vote_account(
+                &self,
+                epoch: Epoch,
+                each: &mut dyn FnMut(&EpochVoteAccount),
+            ) {
+                BankView::for_each_epoch_vote_account(&**self, epoch, each)
+            }
             fn as_bank(&self) -> Option<&Bank> {
                 BankView::as_bank(&**self)
             }
@@ -389,6 +407,21 @@ impl BankView for Bank {
     fn for_each_vote_row(&self, each: &mut dyn FnMut(&VoteRow)) {
         for (vote, (stake, account)) in self.vote_accounts().iter() {
             each(&VoteRow::from_account(*vote, *stake, account));
+        }
+    }
+    fn for_each_epoch_vote_account(&self, epoch: Epoch, each: &mut dyn FnMut(&EpochVoteAccount)) {
+        use solana_account::ReadableAccount;
+        let Some(stakes) = Bank::epoch_stakes(self, epoch) else {
+            return;
+        };
+        let accounts = stakes.stakes().vote_accounts();
+        for (vote, account) in accounts.iter() {
+            each(&EpochVoteAccount {
+                vote,
+                identity: account.node_pubkey(),
+                stake: accounts.get_delegated_stake(vote),
+                data: account.account().data(),
+            });
         }
     }
     fn rank_map(&self, slot: Slot) -> Option<Arc<dyn Ranks>> {
