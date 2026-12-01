@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   arcPaths,
+  continentName,
   groupAt,
   hopText,
   km,
   mergeDots,
   nextTurns,
+  percent,
   placeLeaders,
   project,
   regionOf,
@@ -66,8 +68,10 @@ describe("leader path", () => {
   });
 
   it("buckets continents into the four colours", () => {
-    expect(["EU", "NA", "AS", "SA", "OC", "AF"].map(regionOf)).toEqual(["eu", "na", "as", "other", "other", "other"]);
+    expect(["EU", "NA", "AS", "SA", "OC", "AF"].map(regionOf)).toEqual(["eu", "na", "as", "sa", "other", "other"]);
     expect(regionOf(null)).toBeNull();
+    expect(["OC", "AF", "XX"].map(continentName)).toEqual(["Oceania", "Africa", "XX"]);
+    expect([0, 0.004, 0.006, null].map(percent)).toEqual(["0%", "<1%", "1%", "—"]);
   });
 
   it("places and labels leaders", () => {
@@ -90,6 +94,7 @@ describe("leader path", () => {
     expect(hopText(frankfurt, amsterdam)).toBe("364 km");
     expect(hopText(frankfurt, frankfurt)).toBe("same leader");
     expect(hopText(country, frankfurt)).toBe("no location");
+    expect(hopText(frankfurt, none)).toBe("no location");
     expect(hopText(undefined, none)).toBe("—");
   });
 
@@ -139,6 +144,7 @@ describe("leader path", () => {
     expect(ribbonTurns(200, false)).toBe(225);
     expect(ribbonTurns(200, true)).toBe(100);
     expect(ribbonTurns(10_000, false)).toBe(30);
+    expect(ribbonTurns(390, false)).toBe(ribbonTurns(415, false));
   });
 
   it("draws sparklines over gaps with a marker at now", () => {
