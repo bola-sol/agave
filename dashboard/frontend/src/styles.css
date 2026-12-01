@@ -12591,1179 +12591,772 @@ body {
 }
 
 /* Leader Path. Region colours passed the CVD validator against both surfaces. */
-.lp {
+.lp-shell {
   --lp-eu: #4492cf;
- --lp-eu: #4492cf;
   --lp-na: #c4801a;
- --lp-na: #c4801a;
   --lp-as: #bf68a6;
- --lp-as: #bf68a6;
+  --lp-sa: #0a7f60;
   --lp-other: var(--text-dim);
- --lp-other: var(--text-dim);
   --lp-none: var(--text-faint);
- --lp-none: var(--text-faint);
-  display: flex;
- display: flex;
-  flex-direction: column;
- flex-direction: column;
-  gap: var(--gap);
- gap: var(--gap);
 }
 
-:root[data-theme="light"] .lp {
+.lp {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+:root[data-theme="light"] .lp-shell {
   --lp-eu: #2a78b5;
- --lp-eu: #2a78b5;
   --lp-na: #b5650c;
- --lp-na: #b5650c;
   --lp-as: #a8508d;
- --lp-as: #a8508d;
+  --lp-sa: #059250;
 }
 
 .lp h3,
 .lp h4 {
   margin: 0;
- margin: 0;
   font-size: 13px;
- font-size: 13px;
   font-weight: 500;
- font-weight: 500;
 }
 
 .lp-gathering {
   margin: 0;
- margin: 0;
   color: var(--text-dim);
- color: var(--text-dim);
   font-size: 13px;
- font-size: 13px;
 }
 
 .lp-chip {
+  margin: 0;
+  font-weight: 400;
   display: inline-flex;
- display: inline-flex;
   align-self: flex-start;
- align-self: flex-start;
   align-items: center;
- align-items: center;
   gap: 8px;
- gap: 8px;
   max-width: 100%;
- max-width: 100%;
   padding: 5px 12px;
- padding: 5px 12px;
   border: 1px solid var(--border);
- border: 1px solid var(--border);
   border-radius: 999px;
- border-radius: 999px;
   background: var(--panel);
- background: var(--panel);
   font-size: 13px;
- font-size: 13px;
   white-space: nowrap;
- white-space: nowrap;
   overflow: hidden;
- overflow: hidden;
 }
 
 .lp-chip b {
   font-weight: 600;
- font-weight: 600;
 }
 
 .lp-chip span {
   color: var(--text-dim);
- color: var(--text-dim);
   overflow: hidden;
- overflow: hidden;
   text-overflow: ellipsis;
- text-overflow: ellipsis;
 }
 
 .lp-chip-dot {
   flex: none;
- flex: none;
   width: 10px;
- width: 10px;
   height: 10px;
- height: 10px;
   border-radius: 50%;
- border-radius: 50%;
   background: var(--lp-c);
- background: var(--lp-c);
   box-shadow: 0 0 10px 3px var(--lp-c);
- box-shadow: 0 0 10px 3px var(--lp-c);
   transition: background-color 0.6s, box-shadow 0.6s;
- transition: background-color 0.6s, box-shadow 0.6s;
 }
 
 .lp-top {
   display: flex;
- display: flex;
   flex-wrap: wrap;
- flex-wrap: wrap;
   gap: var(--gap);
- gap: var(--gap);
 }
 
 .lp-map-card {
   flex: 999 1 560px;
- flex: 999 1 560px;
   min-width: 0;
- min-width: 0;
 }
 
 .lp-side {
   flex: 1 1 320px;
- flex: 1 1 320px;
   min-width: 0;
- min-width: 0;
 }
 
 .lp-card-head {
   display: flex;
- display: flex;
   flex-wrap: wrap;
- flex-wrap: wrap;
   justify-content: space-between;
- justify-content: space-between;
   align-items: center;
- align-items: center;
   gap: 2px 12px;
- gap: 2px 12px;
   min-height: 20px;
- min-height: 20px;
 }
 
 .lp-read {
   min-width: 0;
- min-width: 0;
   max-width: 100%;
- max-width: 100%;
   overflow: hidden;
- overflow: hidden;
   color: var(--text-dim);
- color: var(--text-dim);
   font-size: 12px;
- font-size: 12px;
   text-overflow: ellipsis;
- text-overflow: ellipsis;
   white-space: nowrap;
- white-space: nowrap;
 }
 
 .lp-map {
   display: block;
- display: block;
   width: 100%;
- width: 100%;
   height: auto;
- height: auto;
   border-radius: var(--radius);
- border-radius: var(--radius);
 }
 
 .lp-ocean {
   fill: var(--bg);
- fill: var(--bg);
 }
 
 .lp-land {
   fill: var(--panel-raised);
- fill: var(--panel-raised);
 }
 
 .lp-glow {
   opacity: 0;
- opacity: 0;
   transition: opacity 0.9s ease;
- transition: opacity 0.9s ease;
 }
 
 .lp[data-region="eu"] .lp-glow.is-eu,
 .lp[data-region="na"] .lp-glow.is-na,
 .lp[data-region="as"] .lp-glow.is-as,
+.lp[data-region="sa"] .lp-glow.is-sa,
 .lp[data-region="other"] .lp-glow.is-other {
   opacity: 1;
- opacity: 1;
 }
 
 /* A followed region's glow replaces the leader's. */
 .lp[data-focus] .lp-glow {
   opacity: 0;
- opacity: 0;
 }
 
 .lp[data-focus="eu"] .lp-glow.is-eu,
 .lp[data-focus="na"] .lp-glow.is-na,
 .lp[data-focus="as"] .lp-glow.is-as,
+.lp[data-focus="sa"] .lp-glow.is-sa,
 .lp[data-focus="other"] .lp-glow.is-other {
   opacity: 1;
- opacity: 1;
 }
 
 .lp [data-r] {
   transition: opacity 0.2s;
- transition: opacity 0.2s;
 }
 
 .lp[data-focus="eu"] [data-r]:not([data-r="eu"]),
 .lp[data-focus="na"] [data-r]:not([data-r="na"]),
 .lp[data-focus="as"] [data-r]:not([data-r="as"]),
+.lp[data-focus="sa"] [data-r]:not([data-r="sa"]),
 .lp[data-focus="other"] [data-r]:not([data-r="other"]) {
   opacity: 0.22;
- opacity: 0.22;
 }
 
 .lp-dot {
   fill: var(--bg);
- fill: var(--bg);
   stroke: var(--lp-c);
- stroke: var(--lp-c);
   stroke-width: 1.75;
- stroke-width: 1.75;
 }
 
 .lp-dot.is-registered {
   fill: var(--lp-c);
- fill: var(--lp-c);
   stroke: var(--bg);
- stroke: var(--bg);
   stroke-width: 1.5;
- stroke-width: 1.5;
 }
 
 .lp-arc {
   fill: none;
- fill: none;
   stroke: var(--text);
- stroke: var(--text);
   stroke-linecap: round;
- stroke-linecap: round;
   stroke-width: 1;
- stroke-width: 1;
   pointer-events: none;
- pointer-events: none;
 }
 
 .lp-arc.is-trail {
   stroke-dasharray: 2 4;
- stroke-dasharray: 2 4;
   opacity: 0.3;
- opacity: 0.3;
 }
 
 .lp-arc.is-ahead {
   opacity: 0.22;
- opacity: 0.22;
 }
 
 .lp-arc.is-into-next {
   stroke-width: 1.25;
- stroke-width: 1.25;
   opacity: 0.55;
- opacity: 0.55;
 }
 
 .lp-arc.is-next {
   stroke: var(--lp-c);
- stroke: var(--lp-c);
   stroke-width: 1.75;
- stroke-width: 1.75;
   stroke-dasharray: 4 3;
- stroke-dasharray: 4 3;
   opacity: 0.9;
- opacity: 0.9;
 }
 
 .lp-arc.is-glow {
   stroke: var(--lp-c);
- stroke: var(--lp-c);
   stroke-width: 9;
- stroke-width: 9;
   opacity: 0.18;
- opacity: 0.18;
 }
 
 .lp-arc.is-current {
   stroke: var(--lp-c);
- stroke: var(--lp-c);
   stroke-width: 2.5;
- stroke-width: 2.5;
   opacity: 0.95;
- opacity: 0.95;
 }
 
 .lp-halo {
   pointer-events: none;
- pointer-events: none;
   transition: transform 0.6s cubic-bezier(0.3, 0.7, 0.4, 1);
- transition: transform 0.6s cubic-bezier(0.3, 0.7, 0.4, 1);
 }
 
 .lp-halo-outer {
   fill: var(--lp-c);
- fill: var(--lp-c);
   opacity: 0.12;
- opacity: 0.12;
 }
 
 .lp-halo-inner {
   fill: var(--lp-c);
- fill: var(--lp-c);
   opacity: 0.22;
- opacity: 0.22;
 }
 
 .lp-halo-ring {
   fill: none;
- fill: none;
   stroke: var(--ours);
- stroke: var(--ours);
   stroke-width: 2;
- stroke-width: 2;
 }
 
 .lp-progress {
   fill: none;
- fill: none;
   stroke: var(--lp-c);
- stroke: var(--lp-c);
   stroke-width: 2.5;
- stroke-width: 2.5;
   stroke-linecap: round;
- stroke-linecap: round;
   stroke-dashoffset: var(--lp-len);
- stroke-dashoffset: var(--lp-len);
   animation-name: lp-progress;
- animation-name: lp-progress;
   animation-timing-function: linear;
- animation-timing-function: linear;
   animation-fill-mode: forwards;
- animation-fill-mode: forwards;
 }
 
 @keyframes lp-progress {
   to {
- to {
     stroke-dashoffset: 0;
-   stroke-dashoffset: 0;
   }
- }
 }
 
 .lp-pulse {
   fill: none;
- fill: none;
   stroke: var(--lp-c);
- stroke: var(--lp-c);
   stroke-width: 2;
- stroke-width: 2;
   opacity: 0;
- opacity: 0;
   transform-box: fill-box;
- transform-box: fill-box;
   transform-origin: center;
- transform-origin: center;
   animation: lp-pulse 0.9s ease-out;
- animation: lp-pulse 0.9s ease-out;
 }
 
 @keyframes lp-pulse {
   from {
- from {
     opacity: 0.7;
-   opacity: 0.7;
     transform: scale(1);
-   transform: scale(1);
   }
- }
   to {
- to {
     opacity: 0;
-   opacity: 0;
     transform: scale(3.5);
-   transform: scale(3.5);
   }
- }
 }
 
 .lp-halo-label {
   font: 600 12px var(--sans);
- font: 600 12px var(--sans);
   fill: var(--text);
- fill: var(--text);
   paint-order: stroke;
- paint-order: stroke;
   stroke: var(--bg);
- stroke: var(--bg);
   stroke-width: 4px;
- stroke-width: 4px;
 }
 
 .lp-next-ring {
   fill: none;
- fill: none;
   stroke: var(--text-dim);
- stroke: var(--text-dim);
   stroke-width: 1.5;
- stroke-width: 1.5;
   stroke-dasharray: 3 3;
- stroke-dasharray: 3 3;
   pointer-events: none;
- pointer-events: none;
 }
 
 /* Fixed heights so the block stays put as leaders change. */
 .lp-hero {
   display: grid;
- display: grid;
   grid-template-columns: auto minmax(0, 1fr);
- grid-template-columns: auto minmax(0, 1fr);
   align-items: baseline;
- align-items: baseline;
   gap: 4px 10px;
- gap: 4px 10px;
   padding-bottom: 10px;
- padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
- border-bottom: 1px solid var(--border);
 }
 
 .lp-hero-label {
   color: var(--text-dim);
- color: var(--text-dim);
   font-size: 12px;
- font-size: 12px;
   line-height: 20px;
- line-height: 20px;
 }
 
 .lp-hero-hop {
   height: 20px;
- height: 20px;
   overflow: hidden;
- overflow: hidden;
   font-size: 16px;
- font-size: 16px;
   font-weight: 600;
- font-weight: 600;
   font-variant-numeric: tabular-nums;
- font-variant-numeric: tabular-nums;
   line-height: 20px;
- line-height: 20px;
   text-align: right;
- text-align: right;
   text-overflow: ellipsis;
- text-overflow: ellipsis;
   white-space: nowrap;
- white-space: nowrap;
 }
 
 .lp-hero-bar {
   grid-column: 1 / -1;
- grid-column: 1 / -1;
   display: block;
- display: block;
   height: 3px;
- height: 3px;
   border-radius: 2px;
- border-radius: 2px;
   background: linear-gradient(90deg, var(--lp-from), var(--lp-c));
- background: linear-gradient(90deg, var(--lp-from), var(--lp-c));
   box-shadow: 0 0 10px 1px var(--lp-c);
- box-shadow: 0 0 10px 1px var(--lp-c);
 }
 
 .lp-hero-from {
   grid-column: 1 / -1;
- grid-column: 1 / -1;
   height: 16px;
- height: 16px;
   overflow: hidden;
- overflow: hidden;
   color: var(--text-dim);
- color: var(--text-dim);
   font-size: 12px;
- font-size: 12px;
   line-height: 16px;
- line-height: 16px;
   text-overflow: ellipsis;
- text-overflow: ellipsis;
   white-space: pre;
- white-space: pre;
 }
 
 .lp-rows {
   display: flex;
- display: flex;
   flex-direction: column;
- flex-direction: column;
   gap: 2px;
- gap: 2px;
   margin: 0;
- margin: 0;
   padding: 0;
- padding: 0;
   list-style: none;
- list-style: none;
 }
 
 .lp-row {
   position: relative;
- position: relative;
   display: grid;
- display: grid;
   grid-template-columns: 74px minmax(0, 1fr) auto;
- grid-template-columns: 74px minmax(0, 1fr) auto;
   align-items: center;
- align-items: center;
   gap: 8px;
- gap: 8px;
   height: 30px;
- height: 30px;
   box-sizing: border-box;
- box-sizing: border-box;
   padding: 0 8px 0 10px;
- padding: 0 8px 0 10px;
   border-radius: 3px;
- border-radius: 3px;
   box-shadow: inset 3px 0 0 var(--lp-c);
- box-shadow: inset 3px 0 0 var(--lp-c);
   font-size: 13px;
- font-size: 13px;
 }
 
 .lp-row.is-divided {
   box-shadow: inset 3px 0 0 var(--lp-c), inset 0 1px 0 var(--border);
- box-shadow: inset 3px 0 0 var(--lp-c), inset 0 1px 0 var(--border);
 }
 
 .lp-row.is-now {
   background: color-mix(in srgb, var(--lp-c) 16%, transparent);
- background: color-mix(in srgb, var(--lp-c) 16%, transparent);
   color: var(--ours);
- color: var(--ours);
   font-weight: 600;
- font-weight: 600;
 }
 
 .lp-row.is-empty {
   display: block;
- display: block;
   box-shadow: none;
- box-shadow: none;
   color: var(--text-dim);
- color: var(--text-dim);
   line-height: 30px;
- line-height: 30px;
 }
 
 .lp-when {
   overflow: hidden;
- overflow: hidden;
   text-overflow: ellipsis;
- text-overflow: ellipsis;
   color: var(--text-dim);
- color: var(--text-dim);
   font-variant-numeric: tabular-nums;
- font-variant-numeric: tabular-nums;
   white-space: nowrap;
- white-space: nowrap;
 }
 
 .lp-name {
   min-width: 0;
- min-width: 0;
   overflow: hidden;
- overflow: hidden;
   text-overflow: ellipsis;
- text-overflow: ellipsis;
   white-space: nowrap;
- white-space: nowrap;
 }
 
 .lp-name small {
   margin-left: 6px;
- margin-left: 6px;
   color: var(--text-dim);
- color: var(--text-dim);
   font-size: 12px;
- font-size: 12px;
   font-weight: 400;
- font-weight: 400;
 }
 
 .lp-hop {
   color: var(--text-dim);
- color: var(--text-dim);
   font-size: 12px;
- font-size: 12px;
   font-variant-numeric: tabular-nums;
- font-variant-numeric: tabular-nums;
   font-weight: 400;
- font-weight: 400;
   text-align: right;
- text-align: right;
   white-space: nowrap;
- white-space: nowrap;
 }
 
 .lp-row-bar {
   position: absolute;
- position: absolute;
   left: 3px;
- left: 3px;
   right: 0;
- right: 0;
   bottom: 0;
- bottom: 0;
   height: 2px;
- height: 2px;
   border-radius: 1px;
- border-radius: 1px;
   background: var(--lp-c);
- background: var(--lp-c);
   transform-origin: left;
- transform-origin: left;
   transform: scaleX(0);
- transform: scaleX(0);
   animation-name: lp-grow;
- animation-name: lp-grow;
   animation-timing-function: linear;
- animation-timing-function: linear;
   animation-fill-mode: forwards;
- animation-fill-mode: forwards;
 }
 
 @keyframes lp-grow {
   to {
- to {
     transform: scaleX(1);
-   transform: scaleX(1);
   }
- }
 }
 
 .lp-ribbon-head {
   display: flex;
- display: flex;
   flex-wrap: wrap;
- flex-wrap: wrap;
   align-items: center;
- align-items: center;
   gap: 6px 12px;
- gap: 6px 12px;
 }
 
 .lp-fold {
   display: inline-flex;
- display: inline-flex;
   align-items: center;
- align-items: center;
   gap: 6px;
- gap: 6px;
   min-height: 32px;
- min-height: 32px;
   padding: 0 4px 0 0;
- padding: 0 4px 0 0;
   border: 0;
- border: 0;
   background: transparent;
- background: transparent;
   color: var(--text);
- color: var(--text);
   font: inherit;
- font: inherit;
   font-size: 13px;
- font-size: 13px;
   font-weight: 500;
- font-weight: 500;
   cursor: pointer;
- cursor: pointer;
 }
 
 .lp-fold svg {
   fill: none;
- fill: none;
   stroke: currentColor;
- stroke: currentColor;
   stroke-width: 2;
- stroke-width: 2;
   stroke-linecap: round;
- stroke-linecap: round;
   stroke-linejoin: round;
- stroke-linejoin: round;
   transition: transform 0.15s;
- transition: transform 0.15s;
 }
 
 .lp-ribbon.is-open .lp-fold svg {
   transform: rotate(90deg);
- transform: rotate(90deg);
-}
-
-.lp-reg-line {
-  margin-left: auto;
- margin-left: auto;
-  color: var(--text-dim);
- color: var(--text-dim);
-  font-size: 12px;
- font-size: 12px;
 }
 
 .lp-lane {
   position: relative;
- position: relative;
   height: 40px;
- height: 40px;
   overflow: hidden;
- overflow: hidden;
 }
 
 .lp-lane.is-compact {
   flex: 1 1 240px;
- flex: 1 1 240px;
   min-width: 0;
- min-width: 0;
   height: 22px;
- height: 22px;
 }
 
 .lp-lane-shift {
+  position: relative;
   display: flex;
- display: flex;
   align-items: center;
- align-items: center;
   height: 100%;
- height: 100%;
-  transform: translateX(var(--lp-shift));
- transform: translateX(var(--lp-shift));
-  transition-property: transform;
- transition-property: transform;
-  transition-timing-function: linear;
- transition-timing-function: linear;
+  animation: lp-slide linear forwards;
+}
+
+.lp-lane-shift.is-ticks {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+}
+
+@keyframes lp-slide {
+  from {
+    transform: translateX(var(--lp-slide-from));
+  }
+  to {
+    transform: translateX(var(--lp-slide-to));
+  }
 }
 
 .lp-pill {
   position: relative;
- position: relative;
   flex: 0 0 auto;
- flex: 0 0 auto;
   height: 62%;
- height: 62%;
   margin-right: 2px;
- margin-right: 2px;
   overflow: hidden;
- overflow: hidden;
   border-radius: 4px;
- border-radius: 4px;
   background: var(--lp-c);
- background: var(--lp-c);
 }
 
 .lp-pill.is-current {
   height: 100%;
- height: 100%;
   box-shadow: 0 0 14px 2px var(--lp-c);
- box-shadow: 0 0 14px 2px var(--lp-c);
 }
 
 .lp-pill.is-past {
   opacity: 0.4;
- opacity: 0.4;
 }
 
 .lp-pill.is-unplaced {
   background: var(--hatch);
- background: var(--hatch);
 }
 
 .lp-pill.is-beyond {
   background: transparent;
- background: transparent;
 }
 
 .lp-pill-hover {
   position: absolute;
- position: absolute;
   top: 0;
- top: 0;
   bottom: 0;
- bottom: 0;
   outline: 2px solid var(--ours);
- outline: 2px solid var(--ours);
   outline-offset: -2px;
- outline-offset: -2px;
 }
 
 .lp-now-mark,
 .lp-epoch-mark {
   position: absolute;
- position: absolute;
   top: 0;
- top: 0;
   bottom: 0;
- bottom: 0;
   width: 0;
- width: 0;
   pointer-events: none;
- pointer-events: none;
 }
 
 .lp-now-mark {
   border-left: 2px solid var(--ours);
- border-left: 2px solid var(--ours);
 }
 
 .lp-epoch-mark {
   border-left: 1px dashed var(--ours);
- border-left: 1px dashed var(--ours);
 }
 
 .lp-ticks {
   position: relative;
- position: relative;
   height: 16px;
- height: 16px;
   color: var(--text-dim);
- color: var(--text-dim);
   font-size: 11px;
- font-size: 11px;
 }
 
 .lp-ticks span {
   position: absolute;
- position: absolute;
   transform: translateX(-50%);
- transform: translateX(-50%);
   white-space: nowrap;
- white-space: nowrap;
 }
 
 .lp-lane-read {
   height: 18px;
- height: 18px;
   overflow: hidden;
- overflow: hidden;
   color: var(--text-dim);
- color: var(--text-dim);
   font-size: 12px;
- font-size: 12px;
   line-height: 18px;
- line-height: 18px;
   text-overflow: ellipsis;
- text-overflow: ellipsis;
   white-space: nowrap;
- white-space: nowrap;
 }
 
 .lp-keys {
   display: flex;
- display: flex;
   flex-wrap: wrap;
- flex-wrap: wrap;
   align-items: center;
- align-items: center;
   gap: 4px 6px;
- gap: 4px 6px;
 }
 
 .lp-key {
   display: inline-flex;
- display: inline-flex;
   align-items: center;
- align-items: center;
   gap: 6px;
- gap: 6px;
   min-height: 32px;
- min-height: 32px;
   padding: 0 10px;
- padding: 0 10px;
   border: 1px solid var(--border);
- border: 1px solid var(--border);
   border-radius: var(--radius);
- border-radius: var(--radius);
   background: transparent;
- background: transparent;
   color: var(--text-dim);
- color: var(--text-dim);
   font: inherit;
- font: inherit;
   font-size: 12px;
- font-size: 12px;
   cursor: pointer;
- cursor: pointer;
 }
 
 .lp-key:hover {
   border-color: var(--text-dim);
- border-color: var(--text-dim);
 }
 
 .lp-key.is-on {
   background: var(--panel-raised);
- background: var(--panel-raised);
   border-color: var(--text-dim);
- border-color: var(--text-dim);
   color: var(--text);
- color: var(--text);
 }
 
 .lp-key.is-static {
   cursor: default;
- cursor: default;
 }
 
 .lp-key:focus-visible,
 .lp-fold:focus-visible {
   outline: 2px solid var(--ours);
- outline: 2px solid var(--ours);
   outline-offset: 2px;
- outline-offset: 2px;
 }
 
 .lp-swatch {
   width: 10px;
- width: 10px;
   height: 10px;
- height: 10px;
   border-radius: 2px;
- border-radius: 2px;
   background: var(--lp-c);
- background: var(--lp-c);
 }
 
 .lp-key.is-on .lp-swatch {
   box-shadow: 0 0 8px 2px var(--lp-c);
- box-shadow: 0 0 8px 2px var(--lp-c);
 }
 
 .lp-swatch.is-unplaced {
   background: var(--hatch);
- background: var(--hatch);
 }
 
 .lp-legend {
   display: inline-flex;
- display: inline-flex;
   align-items: center;
- align-items: center;
   gap: 5px;
- gap: 5px;
   margin-left: 8px;
- margin-left: 8px;
   color: var(--text-dim);
- color: var(--text-dim);
   font-size: 12px;
- font-size: 12px;
 }
 
 .lp-legend-dot {
   box-sizing: border-box;
- box-sizing: border-box;
   width: 10px;
- width: 10px;
   height: 10px;
- height: 10px;
   border: 2px solid var(--text-dim);
- border: 2px solid var(--text-dim);
   border-radius: 50%;
- border-radius: 50%;
 }
 
 .lp-legend-dot.is-registered {
   border: 0;
- border: 0;
   background: var(--text-dim);
- background: var(--text-dim);
 }
 
 .lp-tiles {
   display: grid;
- display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
- grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--gap);
- gap: var(--gap);
 }
 
 .lp-tile {
   display: flex;
- display: flex;
   justify-content: space-between;
- justify-content: space-between;
   align-items: stretch;
- align-items: stretch;
   gap: 12px;
- gap: 12px;
   padding: 10px 12px;
- padding: 10px 12px;
   border: 1px solid var(--border);
- border: 1px solid var(--border);
   border-radius: 6px;
- border-radius: 6px;
   background: var(--bg);
- background: var(--bg);
 }
 
 .lp-tile-text {
   display: flex;
- display: flex;
   flex-direction: column;
- flex-direction: column;
   gap: 2px;
- gap: 2px;
   min-width: 0;
- min-width: 0;
 }
 
 .lp-tile-text h4 {
   color: var(--text-dim);
- color: var(--text-dim);
   font-size: 12px;
- font-size: 12px;
 }
 
 .lp-tile-text b {
   white-space: nowrap;
- white-space: nowrap;
   font-size: 22px;
- font-size: 22px;
   font-variant-numeric: tabular-nums;
- font-variant-numeric: tabular-nums;
   font-weight: 650;
- font-weight: 650;
   line-height: 28px;
- line-height: 28px;
 }
 
 .lp-tile-text small {
   overflow: hidden;
- overflow: hidden;
   color: var(--text-dim);
- color: var(--text-dim);
   font-size: 11px;
- font-size: 11px;
   text-overflow: ellipsis;
- text-overflow: ellipsis;
   white-space: nowrap;
- white-space: nowrap;
 }
 
 .lp-spark {
   flex: 0 1 120px;
- flex: 0 1 120px;
   min-width: 48px;
- min-width: 48px;
   height: 36px;
- height: 36px;
   align-self: flex-end;
- align-self: flex-end;
 }
 
 .lp-spark polyline {
   fill: none;
- fill: none;
   stroke: var(--text-dim);
- stroke: var(--text-dim);
   stroke-width: 1.5;
- stroke-width: 1.5;
   stroke-linejoin: round;
- stroke-linejoin: round;
   stroke-linecap: round;
- stroke-linecap: round;
 }
 
 .lp-spark circle {
   fill: var(--ours);
- fill: var(--ours);
 }
 
 .lp-spark .lp-spark-halo {
   opacity: 0.25;
- opacity: 0.25;
 }
 
 @media (max-width: 999px) {
   .lp-tiles {
- .lp-tiles {
     grid-template-columns: minmax(0, 1fr);
-   grid-template-columns: minmax(0, 1fr);
     gap: 8px;
-   gap: 8px;
   }
- }
 }
 
 @media (max-width: 699px) {
   .lp-name small,
- .lp-name small,
   .lp-legend {
- .lp-legend {
     display: none;
-   display: none;
   }
- }
 
   .lp-row {
- .lp-row {
     grid-template-columns: 62px minmax(0, 1fr) auto;
-   grid-template-columns: 62px minmax(0, 1fr) auto;
     gap: 6px;
-   gap: 6px;
     padding-right: 6px;
-   padding-right: 6px;
   }
- }
-
-  .lp-reg-line {
- .lp-reg-line {
-    margin-left: 0;
-   margin-left: 0;
-  }
- }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .lp-glow,
- .lp-glow,
   .lp-halo,
- .lp-halo,
   .lp-chip-dot,
- .lp-chip-dot,
-  .lp-lane-shift,
- .lp-lane-shift,
   .lp [data-r],
- .lp [data-r],
   .lp-fold svg {
- .lp-fold svg {
     transition: none;
-   transition: none;
   }
- }
 
   .lp-pulse {
- .lp-pulse {
     animation: none;
-   animation: none;
   }
- }
+
+  .lp-lane-shift {
+    animation: none;
+    transform: translateX(var(--lp-slide-from));
+  }
 
   .lp-progress {
- .lp-progress {
     animation: none;
-   animation: none;
     stroke-dashoffset: 0;
-   stroke-dashoffset: 0;
     opacity: 0.5;
-   opacity: 0.5;
   }
- }
 
   .lp-row-bar {
- .lp-row-bar {
     animation: none;
-   animation: none;
   }
- }
 }
