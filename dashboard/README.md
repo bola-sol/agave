@@ -321,14 +321,29 @@ country and continent, and the finalization share is
 compared with validators in our own country,
 looked up in `geoip/country-ipv4.bin.gz`. That table is DB-IP's
 [IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite),
-November 2026 release, under
+December 2026 release, under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the page footer
 carries the attribution DB-IP asks for. Only its form is changed: the IPv4 rows,
 repacked by `geoip/generate.py`. IPv6 addresses get no code.
 
-To refresh it:
+Leader Path places each leader at its city from `geoip/city-ipv4.bin.gz`:
+DB-IP's [IP to City Lite](https://db-ip.com/db/download/ip-to-city-lite),
+same release and licence, cut down to the networks listed in
+`geoip/staked-asns.txt` with DB-IP's
+[IP to ASN Lite](https://db-ip.com/db/download/ip-to-asn-lite). The changes:
+IPv4 rows only; districts in brackets dropped; Tokyo, Hong Kong and Singapore
+each one city; "Frankfurt am Main" shortened to Frankfurt and "Frankfurt (Oder)"
+written out; each city given the point covering most of its addresses, to a
+hundredth of a degree; rows whose country differs from the country table left
+out.
 
+To refresh both:
+
+    python3 geoip/asns.py YYYY-MM
     python3 geoip/generate.py YYYY-MM
+
+`asns.py` adds the networks hosting a staked mainnet or testnet validator to
+the list and never removes one.
 
 ## Not yet implemented
 
