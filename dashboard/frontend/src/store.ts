@@ -14,6 +14,7 @@ import type {
   FiguresPage,
   GossipPeers,
   LeaderFigures,
+  LeaderPath,
   LeaderRow,
   MissList,
   NetworkSample,
@@ -62,6 +63,7 @@ export interface Requests {
   "peers.leaders": { params: Record<string, never>; reply: LeaderRow[] | null };
   "handoff.bin": { params: { from: number | null; to: number | null }; reply: LeaderFigures[] | null };
   "cluster.charts": { params: Record<string, never>; reply: ClusterCharts | null };
+  "cluster.path": { params: Record<string, never>; reply: LeaderPath | null };
   "produced.figures": { params: { before?: number }; reply: FiguresPage | null };
   "produced.detail": { params: { first: number; last: number }; reply: ProducedDetail | null };
   "rewind.range": { params: Record<string, never>; reply: RangeReply | null };

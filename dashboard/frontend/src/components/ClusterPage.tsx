@@ -34,6 +34,7 @@ import { useHeight, useWidth } from "../useWidth";
 import { useMedia } from "../useMedia";
 import { usePolledRequest } from "../usePolledRequest";
 import { HandoffCard } from "./HandoffCard";
+import { LeaderPathCard } from "./LeaderPathCard";
 import { Card, Explain } from "./primitives";
 
 const POLL_MS = 15_000;
@@ -885,6 +886,7 @@ export function ClusterPage(): ReactElement {
             </div>
           </div>
         </div>
+        <LeaderPathCard />
         <HandoffCard />
       </>
     );
@@ -906,6 +908,7 @@ export function ClusterPage(): ReactElement {
           <SkipCard skips={skips} through={through} />
         </div>
       )}
+      <LeaderPathCard />
       <HandoffCard />
       <div className="cl-grid-row cl-versions">
         <VersionsCard clients={charts.clients} />
