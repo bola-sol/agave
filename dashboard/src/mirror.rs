@@ -2191,6 +2191,9 @@ mod tests {
         assert_eq!(ranks.entry(69), entries.last().copied());
         assert_eq!(ranks.rank_of(&entries[3].vote), Some(3));
         assert_eq!(bank.epoch_stakes(0).unwrap().total_stake, 9_999);
+        let mut accounts = 0usize;
+        bank.for_each_epoch_vote_account(0, &mut |_| accounts = accounts.saturating_add(1));
+        assert_eq!(accounts, 0);
 
         let mut history = SlotHistory::default();
         for slot in [1, 2, 5, 9, 4_000] {

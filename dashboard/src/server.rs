@@ -1208,6 +1208,12 @@ fn answer(
             };
             encode_json_with_id("cluster", "charts", id, &json)
         }
+        ("cluster", "path") => {
+            let Some(json) = replies.ask_leader_path(timestamp()) else {
+                return Ok(encode_with_id("cluster", "path", id, &()));
+            };
+            encode_json_with_id("cluster", "path", id, &json)
+        }
         ("epoch", "query") => {
             let params: EpochParams =
                 serde_json::from_value(params).map_err(|_| "query needs an epoch")?;
@@ -2172,6 +2178,25 @@ mod tests {
         assert!(ask().contains(r#""value":null"#));
         *handles.replies.cluster_charts.write().unwrap() = Arc::from(r#"{"epoch":8}"#);
         assert!(ask().contains(r#""value":{"epoch":8}"#));
+    }
+
+    #[test]
+    fn test_leader_path_is_answered_and_the_ask_remembered() {
+        let handles = handles();
+        let reply = respond(br#"{"topic":"cluster","key":"path","id":15}"#, &handles).unwrap();
+        assert!(reply.contains(r#""id":15"#), "{reply}");
+        assert!(
+            reply.contains(r#""value":null"#),
+            "not gathered yet: {reply}"
+        );
+        let asked = handles.replies.leader_path_wanted.load(Ordering::Relaxed);
+        assert!(
+            timestamp().saturating_sub(asked) < 5_000,
+            "asked at {asked}"
+        );
+        *handles.replies.leader_path.write().unwrap() = Arc::from(r#"{"epoch":8}"#);
+        let reply = respond(br#"{"topic":"cluster","key":"path","id":16}"#, &handles).unwrap();
+        assert!(reply.contains(r#""value":{"epoch":8}"#), "{reply}");
     }
 
     #[test]
