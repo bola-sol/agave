@@ -1,0 +1,681 @@
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactElement } from "react";
+import { count, shortKey } from "../format";
+import { LAND_HEIGHT, LAND_PATH, LAND_WIDTH } from "../landPath";
+import {
+  GROUP_SCAN,
+  REGIONS,
+  REGION_NAMES,
+  SLOTS_PER_TURN,
+  arcPaths,
+  dotRadius,
+  groupAt,
+  hopText,
+  mergeDots,
+  nextTurns,
+  percent,
+  placeLeaders,
+  regionCentres,
+  ribbonRuns,
+  ribbonTurns,
+  sparkLine,
+  type Centre,
+  type Dot,
+  type Placed,
+  type Region,
+} from "../leaderPath";
+import type { EpochInfo, LeaderPathFigures } from "../types";
+import { useMedia } from "../useMedia";
+import { usePolledRequest } from "../usePolledRequest";
+import { useRequests, useStore } from "../useStore";
+import { Fold } from "./primitives";
+
+/** Inside the server's thirty-second wanted window, as the charts poll. */
+const POLL_MS = 15_000;
+const LIST_ROWS = 9;
+/** Arcs drawn past the current turn. */
+const ARCS_AHEAD = 12;
+
+const colour = (region: Region | null) => `var(--lp-${region ?? "none"})`;
+const regionAttr = (region: Region | null) => region ?? "none";
+
+function untilText(seconds: number): string {
+  return seconds < 60 ? `in ${seconds.toFixed(1)} s` : `in ${Math.round(seconds / 60)} min`;
+}
+
+/** The ribbon's span on a wide screen, in whole minutes. */
+function ribbonMinutes(slotMillis: number): number {
+  return Math.max(1, Math.round((ribbonTurns(slotMillis, false) * SLOTS_PER_TURN * slotMillis) / 60_000));
+}
+
+interface Now {
+  /** Index of the current turn in the epoch's turns. */
+  turn: number;
+  slotInTurn: number;
+  slotMillis: number;
+  nowSlot: number;
+}
+
+/** Land, glows and every leader's dot: redrawn only with a new reply. */
+const MapBase = memo(function MapBase({
+  dots,
+  centres,
+  most,
+  onHover,
+}: {
+  dots: Dot[];
+  centres: Partial<Record<Region, Centre>>;
+  most: number;
+  onHover: (dot: Dot | null) => void;
+}) {
+  return (
+    <>
+      <defs>
+        {REGIONS.map((region) => (
+          <radialGradient key={region} id={`lp-glow-${region}`}>
+            <stop offset="0%" className="lp-glow-stop" style={{ stopColor: colour(region), stopOpacity: 0.5 }} />
+            <stop offset="55%" className="lp-glow-stop" style={{ stopColor: colour(region), stopOpacity: 0.16 }} />
+            <stop offset="100%" className="lp-glow-stop" style={{ stopColor: colour(region), stopOpacity: 0 }} />
+          </radialGradient>
+        ))}
+      </defs>
+      <rect className="lp-ocean" x={0} y={0} width={LAND_WIDTH} height={LAND_HEIGHT} />
+      {REGIONS.map((region) => {
+        const centre = centres[region];
+        return centre ? (
+          <circle
+            key={region}
+            className={`lp-glow is-${region}`}
+            cx={centre.x}
+            cy={centre.y}
+            r={centre.r}
+            fill={`url(#lp-glow-${region})`}
+          />
+        ) : null;
+      })}
+      <path className="lp-land" d={LAND_PATH} />
+      {dots.map((dot) => {
+        const r = dotRadius(dot.stake, most);
+        return (
+          <circle
+            key={`${dot.xy[0]},${dot.xy[1]},${dot.registered}`}
+            className={`lp-dot${dot.registered ? " is-registered" : ""}`}
+            data-r={regionAttr(dot.region)}
+            cx={dot.xy[0]}
+            cy={dot.xy[1]}
+            r={r}
+            style={{ "--lp-c": colour(dot.region) } as CSSProperties}
+            onMouseEnter={() => onHover(dot)}
+            onMouseLeave={() => onHover(null)}
+          />
+        );
+      })}
+    </>
+  );
+});
+
+interface Arc {
+  key: string;
+  d: string;
+  kind: "trail" | "ahead" | "into-next" | "next" | "glow" | "current";
+  region: Region | null;
+}
+
+function arcsAround(turns: readonly number[], places: readonly Placed[], turn: number): Arc[] {
+  const [start, end] = groupAt(turns, places, turn);
+  const [, nextEnd] = end < turns.length ? groupAt(turns, places, end) : [end, end];
+  const hop = (at: number): [Placed, Placed] | null => {
+    const from = places[turns[at - 1] ?? -1];
+    const to = places[turns[at] ?? -1];
+    if (!from?.xy || !to?.xy || Math.hypot(to.xy[0] - from.xy[0], to.xy[1] - from.xy[1]) < 2) return null;
+    return [from, to];
+  };
+  const arcs: Arc[] = [];
+  const push = (at: number, kind: Arc["kind"]) => {
+    const pair = hop(at);
+    if (!pair) return;
+    const [from, to] = pair;
+    if (!from.xy || !to.xy) return;
+    arcPaths(from.xy, to.xy).forEach((d, index) => arcs.push({ key: `${kind}-${at}-${index}`, d, kind, region: to.region }));
+  };
+  for (let at = turn - 2; at < turn; at += 1) push(at, "trail");
+  for (let at = nextEnd; at <= turn + ARCS_AHEAD; at += 1) push(at, "ahead");
+  push(end, "into-next");
+  for (let at = end + 1; at < nextEnd; at += 1) push(at, "next");
+  for (let at = Math.max(start + 1, turn); at < end; at += 1) {
+    push(at, "glow");
+    push(at, "current");
+  }
+  return arcs;
+}
+
+function MapPanel({
+  epoch,
+  places,
+  now,
+  nameOf,
+  pinned,
+}: {
+  epoch: EpochInfo;
+  places: Placed[];
+  now: Now;
+  nameOf: (key: string) => string;
+  pinned: Region | null;
+}): ReactElement {
+  const [hovered, setHovered] = useState<Dot | null>(null);
+  const dots = useMemo(() => mergeDots(places), [places]);
+  const centres = useMemo(() => regionCentres(places), [places]);
+  const most = useMemo(() => Math.max(0, ...dots.map((dot) => dot.stake)), [dots]);
+  const { turns, leaders } = epoch;
+  const { turn } = now;
+  const arcs = useMemo(() => arcsAround(turns, places, turn), [turns, places, turn]);
+  const total = useMemo(() => places.reduce((sum, place) => sum + place.stake, 0) || 1, [places]);
+  const current = places[turns[turn] ?? -1];
+  const radius = current ? dotRadius(current.stake, most) : 0;
+  let next: Placed | undefined;
+  for (let at = turn + 1; at < Math.min(turns.length, turn + 20); at += 1) {
+    if (turns[at] !== turns[turn]) {
+      next = places[turns[at] ?? -1];
+      break;
+    }
+  }
+  const circumference = 2 * Math.PI * (radius + 7);
+  const turnMillis = now.slotMillis * SLOTS_PER_TURN;
+  const elapsed = now.slotInTurn * now.slotMillis;
+
+  let read = pinned ? `following ${REGION_NAMES[pinned]}` : "this group bright, the next dashed";
+  if (hovered) {
+    const first = hovered.leaders[0] ?? -1;
+    const more = hovered.leaders.length - 1;
+    const place = places[first];
+    read = [
+      `${nameOf(leaders[first] ?? "")}${more > 0 ? ` and ${more} more` : ""}`,
+      place?.label ?? "",
+      `${((hovered.stake / total) * 100).toFixed(1)}% stake`,
+      hovered.registered ? "registered" : "placed by IP",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+
+  return (
+    <section className="card lp-map-card">
+      <div className="lp-card-head">
+        <h3>Where the Next Turns Are</h3>
+        <span className="lp-read">{read}</span>
+      </div>
+      <svg
+        className="lp-map"
+        viewBox={`0 0 ${LAND_WIDTH} ${LAND_HEIGHT}`}
+        role="img"
+        aria-label="Map of the epoch's leaders; the leading region glows and the current group's hops are drawn in its colour"
+      >
+        <MapBase dots={dots} centres={centres} most={most} onHover={setHovered} />
+        {arcs.map((arc) => (
+          <path
+            key={arc.key}
+            className={`lp-arc is-${arc.kind}`}
+            data-r={regionAttr(arc.region)}
+            d={arc.d}
+            style={{ "--lp-c": colour(arc.region) } as CSSProperties}
+          />
+        ))}
+        {current?.xy && (
+          <g
+            className="lp-halo"
+            style={{ transform: `translate(${current.xy[0]}px, ${current.xy[1]}px)`, "--lp-c": colour(current.region) } as CSSProperties}
+          >
+            <circle key={`pulse-${turn}`} className="lp-pulse" r={radius + 4} />
+            <circle className="lp-halo-outer" r={radius + 18} />
+            <circle className="lp-halo-inner" r={radius + 10} />
+            <circle className="lp-halo-ring" r={radius + 3.5} />
+            <circle
+              key={`ring-${turn}`}
+              className="lp-progress"
+              r={radius + 7}
+              transform="rotate(-90)"
+              style={
+                {
+                  strokeDasharray: circumference,
+                  "--lp-len": `${circumference}`,
+                  animationDuration: `${turnMillis}ms`,
+                  animationDelay: `-${elapsed}ms`,
+                } as CSSProperties
+              }
+            />
+            <text className="lp-halo-label" x={radius + 22} y={4}>
+              {nameOf(leaders[turns[turn] ?? -1] ?? "")}
+            </text>
+          </g>
+        )}
+        {next?.xy && <circle className="lp-next-ring" cx={next.xy[0]} cy={next.xy[1]} r={dotRadius(next.stake, most) + 4} />}
+      </svg>
+    </section>
+  );
+}
+
+function HandoffNow({
+  epoch,
+  places,
+  turn,
+  nameOf,
+}: {
+  epoch: EpochInfo;
+  places: Placed[];
+  turn: number;
+  nameOf: (key: string) => string;
+}): ReactElement {
+  const { turns, leaders } = epoch;
+  const currentAt = turns[turn] ?? -1;
+  const previousAt = turns[turn - 1] ?? -1;
+  const current = places[currentAt];
+  const previous = places[previousAt];
+  const name = (at: number) => nameOf(leaders[at] ?? "");
+  const where = (place: Placed | undefined) => (place?.label ? `, ${place.label}` : "");
+  const from =
+    current && previous && currentAt !== previousAt
+      ? `${name(previousAt)}${where(previous)}  →  ${name(currentAt)}${where(current)}`
+      : current
+        ? `${name(currentAt)} keeps leading`
+        : " ";
+  return (
+    <div className="lp-hero">
+      <span className="lp-hero-label">This handoff</span>
+      <b className="lp-hero-hop">{currentAt === previousAt ? "same leader" : hopText(previous, current)}</b>
+      <i
+        className="lp-hero-bar"
+        style={
+          {
+            "--lp-from": colour(previous?.region ?? null),
+            "--lp-c": colour(current?.region ?? null),
+          } as CSSProperties
+        }
+      />
+      <span className="lp-hero-from">{from}</span>
+    </div>
+  );
+}
+
+function NextLeaders({
+  epoch,
+  places,
+  now,
+  nameOf,
+  pinned,
+  onClear,
+}: {
+  epoch: EpochInfo;
+  places: Placed[];
+  now: Now;
+  nameOf: (key: string) => string;
+  pinned: Region | null;
+  onClear: () => void;
+}): ReactElement {
+  const { turns, leaders, start_slot } = epoch;
+  const keep = pinned ? (leader: number) => places[leader]?.region === pinned : undefined;
+  const rows = nextTurns(turns, now.turn, LIST_ROWS, keep);
+  const turnMillis = now.slotMillis * SLOTS_PER_TURN;
+  let lastGroup = -1;
+  return (
+    <>
+      <div className="lp-card-head">
+        <h3>{pinned ? `Next Leaders in ${REGION_NAMES[pinned]}` : "Next Leaders"}</h3>
+        {pinned && (
+          <button type="button" className="lp-key" onClick={onClear}>
+            Show all
+          </button>
+        )}
+      </div>
+      <ul className="lp-rows">
+        {rows.map((at, index) => {
+          const leader = turns[at] ?? -1;
+          const place = places[leader];
+          const [group] = groupAt(turns, places, at);
+          const divided = index > 0 && group !== lastGroup;
+          lastGroup = group;
+          const isNow = at === now.turn;
+          const seconds = Math.max(0, ((start_slot + at * SLOTS_PER_TURN - now.nowSlot) * now.slotMillis) / 1000);
+          const previous = turns[at - 1];
+          return (
+            <li
+              key={at}
+              className={`lp-row${isNow ? " is-now" : ""}${divided ? " is-divided" : ""}`}
+              data-r={regionAttr(place?.region ?? null)}
+              style={{ "--lp-c": colour(place?.region ?? null) } as CSSProperties}
+            >
+              <span className="lp-when">{isNow ? "now" : untilText(seconds)}</span>
+              <span className="lp-name">
+                {nameOf(leaders[leader] ?? "")}
+                {place?.label && <small>{place.label}</small>}
+              </span>
+              <span className="lp-hop">{previous === undefined ? "" : hopText(places[previous], place)}</span>
+              {isNow && (
+                <i
+                  key={`bar-${now.turn}`}
+                  className="lp-row-bar"
+                  style={{ animationDuration: `${turnMillis}ms`, animationDelay: `-${now.slotInTurn * now.slotMillis}ms` }}
+                />
+              )}
+            </li>
+          );
+        })}
+        {rows.length === 0 && <li className="lp-row is-empty">No more turns this epoch</li>}
+      </ul>
+    </>
+  );
+}
+
+function Ribbon({
+  epoch,
+  places,
+  now,
+  nameOf,
+  narrow,
+  compact,
+}: {
+  epoch: EpochInfo;
+  places: Placed[];
+  now: Now;
+  nameOf: (key: string) => string;
+  narrow: boolean;
+  compact: boolean;
+}): ReactElement {
+  const [hoverTurn, setHoverTurn] = useState<number | null>(null);
+  const { turns, leaders, start_slot } = epoch;
+  const span = ribbonTurns(now.slotMillis, narrow);
+  const back = Math.round(span * 0.08);
+  const from = now.turn - back;
+  const runs = useMemo(() => ribbonRuns(turns, places, from, from + span + 1), [turns, places, from, span]);
+  const cell = 100 / (span + 1);
+  const phase = now.slotInTurn / SLOTS_PER_TURN;
+  const xOf = (turn: number) => ((turn - from - phase) / span) * 100;
+  const turnSeconds = (now.slotMillis * SLOTS_PER_TURN) / 1000;
+  const ticks = [
+    { label: "now", at: now.turn + phase },
+    { label: "+1 min", at: now.turn + phase + 60 / turnSeconds },
+    { label: "+2 min", at: now.turn + phase + 120 / turnSeconds },
+  ];
+  const epochEnd = turns.length < from + span ? turns.length : null;
+  const pick = (event: MouseEvent<HTMLDivElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const at = Math.floor(((event.clientX - box.left) / box.width) * span + phase);
+    setHoverTurn(from + Math.max(0, Math.min(span, at)));
+  };
+
+  let read = narrow ? "Tap a turn to see its leader." : "Point at a turn to see its leader. Hover or tap a region below to follow it.";
+  if (hoverTurn !== null && turns[hoverTurn] !== undefined) {
+    const leader = turns[hoverTurn] ?? -1;
+    const place = places[leader];
+    const first = start_slot + hoverTurn * SLOTS_PER_TURN;
+    const offset = Math.round(((first - now.nowSlot) * now.slotMillis) / 1000);
+    const [start, end] = groupAt(turns, places, hoverTurn);
+    const previous = turns[hoverTurn - 1];
+    read = [
+      `slots ${count(first)}–${count(first + SLOTS_PER_TURN - 1)}`,
+      offset >= 0 ? `in ${offset} s` : `${-offset} s ago`,
+      `${nameOf(leaders[leader] ?? "")}${place?.label ? ` ${place.label}` : ""}`,
+      `turn ${hoverTurn - start + 1} of ${end - start} here`,
+      previous !== undefined && previous !== leader ? `${hopText(places[previous], place)} from ${nameOf(leaders[previous] ?? "")}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+
+  return (
+    <>
+      <div className={`lp-lane${compact ? " is-compact" : ""}`} onMouseMove={pick} onClick={pick} onMouseLeave={() => setHoverTurn(null)}>
+        <div
+          key={now.turn}
+          className="lp-lane-shift"
+          style={
+            {
+              width: `${((span + 1) / span) * 100}%`,
+              "--lp-shift": `-${((phase / (span + 1)) * 100).toFixed(3)}%`,
+              transitionDuration: `${now.slotMillis}ms`,
+            } as CSSProperties
+          }
+        >
+          {runs.map((run) => {
+            const current = run.start <= now.turn && now.turn < run.start + run.length;
+            const past = run.start + run.length <= now.turn;
+            return (
+              <i
+                key={run.start}
+                className={`lp-pill${current ? " is-current" : ""}${past ? " is-past" : ""}${run.beyond ? " is-beyond" : ""}${run.region === null && !run.beyond ? " is-unplaced" : ""}`}
+                data-r={run.beyond ? undefined : regionAttr(run.region)}
+                style={{ flexBasis: `calc(${(run.length * cell).toFixed(4)}% - 2px)`, "--lp-c": colour(run.region) } as CSSProperties}
+              >
+                {hoverTurn !== null && hoverTurn >= run.start && hoverTurn < run.start + run.length && (
+                  <b className="lp-pill-hover" style={{ left: `${((hoverTurn - run.start) / run.length) * 100}%`, width: `${100 / run.length}%` }} />
+                )}
+              </i>
+            );
+          })}
+        </div>
+        <span className="lp-now-mark" style={{ left: `${xOf(now.turn + phase)}%` }} />
+        {epochEnd !== null && <span className="lp-epoch-mark" style={{ left: `${xOf(epochEnd)}%` }} />}
+      </div>
+      {!compact && (
+        <>
+          <div className="lp-ticks" aria-hidden="true">
+            {ticks.map((tick) => (
+              <span key={tick.label} style={{ left: `${xOf(tick.at)}%` }}>
+                {tick.label}
+              </span>
+            ))}
+            {epochEnd !== null && <span style={{ left: `${xOf(epochEnd)}%` }}>epoch {epoch.epoch + 1}</span>}
+          </div>
+          <div className="lp-lane-read">{read}</div>
+        </>
+      )}
+    </>
+  );
+}
+
+function Tiles({ figures, turn, turns }: { figures: LeaderPathFigures; turn: number; turns: number }): ReactElement {
+  const bins = figures.bins.hop.length;
+  const at = turns > 0 ? Math.floor((turn * bins) / turns) : 0;
+  const tiles = [
+    {
+      label: "Mean hop",
+      value: figures.mean_hop_km === null ? "—" : `${count(figures.mean_hop_km)} km`,
+      over: figures.hops,
+      line: sparkLine(figures.bins.hop, at),
+    },
+    {
+      label: "Region handoff",
+      value: percent(figures.region_share),
+      over: figures.region_pairs,
+      line: sparkLine(figures.bins.region, at),
+    },
+    {
+      label: "City handoff",
+      value: percent(figures.city_share),
+      over: figures.city_pairs,
+      line: sparkLine(figures.bins.city, at),
+    },
+  ];
+  return (
+    <div className="lp-tiles">
+      {tiles.map((tile) => (
+        <div key={tile.label} className="lp-tile">
+          <div className="lp-tile-text">
+            <h4>{tile.label}</h4>
+            <b>{tile.value}</b>
+            <small>
+              {tile.over === figures.handoffs
+                ? `${count(figures.handoffs)} handoffs`
+                : `${count(tile.over)} of ${count(figures.handoffs)} handoffs`}
+            </small>
+          </div>
+          <svg className="lp-spark" viewBox="0 0 120 36" aria-hidden="true">
+            {tile.line.points && <polyline points={tile.line.points} />}
+            {tile.line.marker && (
+              <>
+                <circle className="lp-spark-halo" cx={tile.line.marker[0]} cy={tile.line.marker[1]} r={5} />
+                <circle cx={tile.line.marker[0]} cy={tile.line.marker[1]} r={2.5} />
+              </>
+            )}
+          </svg>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RegionKey({
+  places,
+  pinned,
+  onPin,
+  onFocus,
+}: {
+  places: Placed[];
+  pinned: Region | null;
+  onPin: (region: Region) => void;
+  onFocus: (region: Region | null) => void;
+}): ReactElement {
+  const shares = useMemo(() => {
+    const total = places.reduce((sum, place) => sum + place.stake, 0) || 1;
+    const of = (keep: (place: Placed) => boolean) =>
+      places.filter(keep).reduce((sum, place) => sum + place.stake, 0) / total;
+    return {
+      regions: REGIONS.map((region) => ({ region, share: of((place) => place.region === region) })),
+      unplaced: of((place) => place.region === null),
+    };
+  }, [places]);
+  return (
+    <div className="lp-keys">
+      {shares.regions.map(({ region, share }) => (
+        <button
+          key={region}
+          type="button"
+          className={`lp-key${pinned === region ? " is-on" : ""}`}
+          aria-pressed={pinned === region}
+          style={{ "--lp-c": colour(region) } as CSSProperties}
+          onMouseEnter={() => onFocus(region)}
+          onMouseLeave={() => onFocus(null)}
+          onClick={() => onPin(region)}
+        >
+          <i className="lp-swatch" />
+          {REGION_NAMES[region]} {percent(share)}
+        </button>
+      ))}
+      {shares.unplaced > 0 && (
+        <span className="lp-key is-static">
+          <i className="lp-swatch is-unplaced" />
+          no location {percent(shares.unplaced)}
+        </span>
+      )}
+      <span className="lp-legend">
+        <i className="lp-legend-dot is-registered" />
+        registered
+      </span>
+      <span className="lp-legend">
+        <i className="lp-legend-dot" />
+        placed by IP
+      </span>
+    </div>
+  );
+}
+
+function LeaderPathBody(): ReactElement {
+  const store = useStore();
+  const requests = useRequests();
+  const epoch = store.get("epoch", "new") ?? null;
+  const epochNumber = epoch?.epoch;
+  // A new epoch asks at once and keeps asking until the reply is for it.
+  const reply = usePolledRequest("cluster.path", POLL_MS, epochNumber, (got) => epochNumber === undefined || got.epoch >= epochNumber);
+  const completed = store.get("summary", "completed_slot");
+  const slotNanos = store.get("summary", "observed_slot_duration_nanos") ?? store.get("summary", "estimated_slot_duration_nanos");
+  const narrow = useMedia("(max-width: 699px)");
+  const [pinned, setPinned] = useState<Region | null>(null);
+  const [ribbonOpen, setRibbonOpen] = useState(true);
+  const wrap = useRef<HTMLDivElement>(null);
+  const places = useMemo(() => (reply ? placeLeaders(reply) : []), [reply]);
+  useEffect(() => {
+    void requests.loadDisplays().catch(() => {});
+  }, [requests]);
+
+  const ready = reply !== null && epoch !== null && reply.epoch === epoch.epoch && epoch.turns.length > 0;
+  if (!ready || completed == null) {
+    return <p className="lp-gathering">Gathering where this epoch's leaders sit.</p>;
+  }
+  const nowSlot = Math.max(epoch.start_slot, Math.min(epoch.end_slot, completed + 1));
+  const offset = nowSlot - epoch.start_slot;
+  const now: Now = {
+    turn: Math.min(epoch.turns.length - 1, Math.floor(offset / SLOTS_PER_TURN)),
+    slotInTurn: offset % SLOTS_PER_TURN,
+    slotMillis: slotNanos ? slotNanos / 1e6 : 400,
+    nowSlot,
+  };
+  const nameOf = (key: string) => store.nameOf(key) ?? shortKey(key, 4, 4);
+  const current = places[epoch.turns[now.turn] ?? -1];
+  const [start, end] = groupAt(epoch.turns, places, now.turn);
+  const registered = places.filter((place) => place.registered);
+  const total = places.reduce((sum, place) => sum + place.stake, 0) || 1;
+  // Hover dims without a render; leaving puts back the pinned region.
+  const focus = (region: Region | null) => {
+    const element = wrap.current;
+    if (!element) return;
+    const shown = region ?? pinned;
+    if (shown) element.dataset.focus = shown;
+    else delete element.dataset.focus;
+  };
+  const pin = (region: Region) => setPinned((held) => (held === region ? null : region));
+
+  return (
+    <div className="lp" ref={wrap} data-region={regionAttr(current?.region ?? null)} data-focus={pinned ?? undefined}>
+      <div className="lp-chip" style={{ "--lp-c": colour(current?.region ?? null) } as CSSProperties}>
+        <i className="lp-chip-dot" />
+        <b>Leading: {current?.region ? REGION_NAMES[current.region] : "no location"}</b>
+        <span>
+          {now.turn - start >= GROUP_SCAN || end - now.turn >= GROUP_SCAN
+            ? `· ${GROUP_SCAN}+ turns here`
+            : `· turn ${now.turn - start + 1} of ${end - start} here`}
+        </span>
+      </div>
+      <div className="lp-top">
+        <MapPanel epoch={epoch} places={places} now={now} nameOf={nameOf} pinned={pinned} />
+        <section className="card lp-side">
+          <HandoffNow epoch={epoch} places={places} turn={now.turn} nameOf={nameOf} />
+          <NextLeaders epoch={epoch} places={places} now={now} nameOf={nameOf} pinned={pinned} onClear={() => setPinned(null)} />
+        </section>
+      </div>
+      <section className={`card lp-ribbon${ribbonOpen ? " is-open" : ""}`}>
+        <div className="lp-ribbon-head">
+          <h3>
+            <button type="button" className="lp-fold" aria-expanded={ribbonOpen} onClick={() => setRibbonOpen(!ribbonOpen)}>
+              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 6l6 6-6 6" />
+              </svg>
+              {narrow ? "Turns by Region" : `Turns by Region, the Next ${ribbonMinutes(now.slotMillis)} Minutes`}
+            </button>
+          </h3>
+          {ribbonOpen ? (
+            <span className="lp-reg-line">
+              {registered.length} of {places.length} leaders registered a location,{" "}
+              {percent(registered.reduce((sum, place) => sum + place.stake, 0) / total)} of stake
+            </span>
+          ) : (
+            <Ribbon epoch={epoch} places={places} now={now} nameOf={nameOf} narrow={narrow} compact />
+          )}
+        </div>
+        {ribbonOpen && (
+          <>
+            <Ribbon epoch={epoch} places={places} now={now} nameOf={nameOf} narrow={narrow} compact={false} />
+            <RegionKey places={places} pinned={pinned} onPin={pin} onFocus={focus} />
+            <Tiles figures={reply.figures} turn={now.turn} turns={epoch.turns.length} />
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+export function LeaderPathCard(): ReactElement {
+  return (
+    <Fold id="leader-path" title="Leader Path" summary="Where this epoch's leaders sit and how far each handoff travels">
+      <LeaderPathBody />
+    </Fold>
+  );
+}
+
