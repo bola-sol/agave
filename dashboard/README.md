@@ -230,7 +230,9 @@ and stake of every staked node and scheduled leader, where `peers.all` holds
 only the leaders near the tip, `handoff.bin` for the settled leaders whose median handoff
 delay falls in a range, from the figures each ten-second handoff summary keeps,
 `cluster.charts` for the Cluster page, gathered on the first ask and then
-every fifteen seconds only while it is being asked for, `rewind.range` for the
+every fifteen seconds only while it is being asked for, `cluster.path` for
+Leader Path, each scheduled leader's place and the epoch's hop figures, gathered
+the same way every thirty seconds and at once on a new epoch, `rewind.range` for the
 recorded segments, and `rewind.read` for one recorded block, decoded off the
 async threads and two at a time.
 
