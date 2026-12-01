@@ -199,4 +199,5 @@ The threads are read only while a page is open. The rest is read whether or not 
 
 ## Built in
 
-- `geoip/country-ipv4.bin.gz`: DB-IP's IP to Country Lite, IPv4 rows, November 2026, packed by `geoip/generate.py`. Each peer's gossip address is looked up in it for the country code on the Schedule and Gossip pages and on Leader Handoff, and for the finalization share in our country. Unpacked once, on first use.
+- `geoip/country-ipv4.bin.gz`: DB-IP's IP to Country Lite, IPv4 rows, December 2026, packed by `geoip/generate.py`. Each peer's gossip address is looked up in it for the country code on the Schedule and Gossip pages and on Leader Handoff, and for the finalization share in our country. Unpacked once, on first use.
+- `geoip/city-ipv4.bin.gz`: DB-IP's IP to City Lite, December 2026, IPv4 rows inside the networks of `geoip/staked-asns.txt` (chosen with DB-IP's IP to ASN Lite), packed by `geoip/generate.py`. Each scheduled leader's gossip address is looked up in it for Leader Path's map, city and hop distances. Unpacked once, when Leader Path is first asked for.
