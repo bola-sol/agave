@@ -2,23 +2,16 @@
 //! validator's was, read from the reward certificates alpenglow leaders write
 //! into their block footers.
 
+pub use crate::blocks::{Block, FooterFacts, carried_fast, read_block};
 use {
+    crate::source::{BankView, Source},
     agave_votor_messages::reward_certificate::NUM_SLOTS_FOR_REWARD,
-    serde::Serialize,
+    serde::{Deserialize, Serialize},
     solana_clock::{Epoch, Slot},
-    solana_entry::block_component::{
-        BlockComponent, BlockFooterV1, VersionedBlockFooter, VersionedBlockMarker,
-    },
-    solana_ledger::{blockstore::Blockstore, shred::DATA_SHREDS_PER_FEC_BLOCK},
     solana_pubkey::Pubkey,
-    solana_runtime::bank::Bank,
     solana_signer_store::{Decoded, decode},
     std::collections::{BTreeMap, HashMap},
 };
-
-/// The footer sits in the second to last FEC set; the last one closes the
-/// block. Reading from there costs two sets of shreds whatever the block holds.
-const FOOTER_SPAN: u64 = 2 * DATA_SHREDS_PER_FEC_BLOCK as u64;
 
 /// Slots from the epoch's first over which the cluster pays out stake
 /// rewards, when every validator misses votes.
@@ -41,7 +34,7 @@ const PENDING_VOTES: usize = 4096;
 const LOST_LEADERS: usize = 3;
 
 /// The certificate for slot N can only be written by the leader of slot N+8.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reward {
     Paid,
@@ -558,13 +551,6 @@ impl Tally {
     }
 }
 
-pub(crate) enum Block {
-    Footer(Box<BlockFooterV1>),
-    Missing,
-    Pending,
-    Opaque,
-}
-
 /// What a walk read: the last slot, our marks, and when each block's leader closed it.
 #[derive(Debug, Default)]
 pub struct Walked {
@@ -587,8 +573,8 @@ pub struct FooterReading {
 
 /// Stops at the first slot past the root. Footers are read whether or not we hold a rank.
 pub fn walk(
-    blockstore: &Blockstore,
-    bank: &Bank,
+    src: &dyn Source,
+    bank: &dyn BankView,
     vote_account: &Pubkey,
     from: Slot,
     to: Slot,
@@ -596,7 +582,7 @@ pub fn walk(
     let root = bank.slot();
     let mut walked = Walked::default();
     for slot in from..=to {
-        let block = read_block(blockstore, slot, root);
+        let block = src.block(slot, root);
         if matches!(block, Block::Pending) {
             break;
         }
@@ -621,14 +607,15 @@ fn read_slot(block: Block, ranked: Option<(Slot, (usize, usize))>) -> (Option<u6
     match block {
         Block::Footer(footer) => {
             let mark = ranked.and_then(|(reward_slot, (rank, len))| {
-                let notar = footer.notar_reward_cert.as_ref().map(|cert| cert.bitmap());
-                let skip = footer
-                    .skip_reward_cert
-                    .as_ref()
-                    .map(|cert| cert.to_bitmap());
-                build_mark(notar, skip, reward_slot, rank, len)
+                build_mark(
+                    footer.notar_bitmap.as_deref(),
+                    footer.skip_bitmap.as_deref(),
+                    reward_slot,
+                    rank,
+                    len,
+                )
             });
-            (Some(footer.block_producer_time_nanos), mark)
+            (Some(footer.close_nanos), mark)
         }
         Block::Missing => (
             None,
@@ -640,80 +627,37 @@ fn read_slot(block: Block, ranked: Option<(Slot, (usize, usize))>) -> (Option<u6
 
 /// A leader writes the highest finalization certificate it holds and prefers the fast one for
 /// the same slot, so fast means 80% of stake notarized in time for it.
-fn footer_reading(bank: &Bank, slot: Slot, footer: &BlockFooterV1) -> FooterReading {
-    let notarized = footer.notar_reward_cert.as_ref().and_then(|cert| {
+fn footer_reading(bank: &dyn BankView, slot: Slot, footer: &FooterFacts) -> FooterReading {
+    let notarized = footer.notar_bitmap.as_ref().and_then(|bitmap| {
         let rewarded = rewarded_slot(slot)?;
-        Some((rewarded, notarized_share(bank, rewarded, cert.bitmap())?))
+        Some((rewarded, notarized_share(bank, rewarded, bitmap)?))
     });
     FooterReading {
         slot,
         notarized,
-        fast: carried_fast(footer),
+        fast: footer.fast,
     }
 }
 
-/// A fast certificate is one notarize aggregate; a slow one adds the notarize aggregate to its
-/// finalize votes.
-fn carried_fast(footer: &BlockFooterV1) -> Option<bool> {
-    footer
-        .block_final_cert
-        .as_ref()
-        .map(|cert| cert.notar_aggregate.is_none())
-}
-
 /// The share of the slot's rank map stake set in `bitmap`, in basis points.
-fn notarized_share(bank: &Bank, slot: Slot, bitmap: &[u8]) -> Option<u16> {
-    let map = bank.get_rank_map(slot)?;
+fn notarized_share(bank: &dyn BankView, slot: Slot, bitmap: &[u8]) -> Option<u16> {
+    let map = bank.rank_map(slot)?;
     let paid = decode_paid(bitmap, map.len())?;
     let notarized = (0..map.len())
         .filter(|rank| paid.get(*rank) == Some(&true))
-        .filter_map(|rank| map.get_pubkey_stake_entry(rank))
-        .fold(0u64, |sum, entry| sum.saturating_add(entry.stake.get()));
+        .filter_map(|rank| map.entry(rank))
+        .fold(0u64, |sum, entry| sum.saturating_add(entry.stake));
     let share = u128::from(notarized)
         .saturating_mul(10_000)
-        .checked_div(u128::from(map.total_stake().get()))?;
+        .checked_div(u128::from(map.total_stake()))?;
     u16::try_from(share).ok()
 }
 
 /// `None` where it holds no stake there.
-fn rank_of(bank: &Bank, vote_account: &Pubkey, slot: Slot) -> Option<(usize, usize)> {
-    let map = bank.get_rank_map(slot)?;
-    let rank = map.get_rank_for_vote_pubkey(vote_account)?;
-    Some((usize::from(*rank), map.len()))
-}
-
-pub(crate) fn read_block(blockstore: &Blockstore, slot: Slot, root: Slot) -> Block {
-    if slot > root {
-        return Block::Pending;
-    }
-    // Blockstore roots are written before bank forks' root moves, so a slot up to the root that
-    // is not one was skipped.
-    if !blockstore.is_root(slot) {
-        return Block::Missing;
-    }
-    let meta = match blockstore.meta(slot) {
-        Ok(Some(meta)) if meta.is_full() => meta,
-        // Rooted but not held, as a downloaded snapshot's slot.
-        _ => return Block::Opaque,
-    };
-    let Some(last) = meta.last_index else {
-        return Block::Opaque;
-    };
-    let start = last.saturating_add(1).saturating_sub(FOOTER_SPAN);
-    let Ok((components, _, _)) = blockstore.get_slot_components_with_shred_info(slot, start, false)
-    else {
-        return Block::Opaque;
-    };
-    components
-        .into_iter()
-        .rev()
-        .find_map(|component| match component {
-            BlockComponent::BlockMarker(VersionedBlockMarker::V1(marker)) => marker
-                .as_block_footer()
-                .map(|VersionedBlockFooter::V1(footer)| footer.clone()),
-            BlockComponent::EntryBatch(_) => None,
-        })
-        .map_or(Block::Opaque, |footer| Block::Footer(Box::new(footer)))
+fn rank_of(bank: &dyn BankView, vote_account: &Pubkey, slot: Slot) -> Option<(usize, usize)> {
+    let map = bank.rank_map(slot)?;
+    let rank = map.rank_of(vote_account)?;
+    Some((usize::from(rank), map.len()))
 }
 
 /// Takes each certificate's bitmap. Neither means nobody was paid; `None` where one could not
@@ -783,10 +727,12 @@ pub fn median_of(mut counts: Vec<u64>) -> Option<u64> {
 mod tests {
     use {
         super::*,
-        solana_entry::block_component::BlockFinalizationCert,
+        solana_entry::block_component::{
+            BlockComponent, BlockFinalizationCert, BlockFooterV1, VersionedBlockMarker,
+        },
         solana_keypair::Keypair,
         solana_ledger::{
-            blockstore::make_slot_entries,
+            blockstore::{Blockstore, make_slot_entries},
             get_tmp_ledger_path_auto_delete,
             shred::{ProcessShredsStats, ReedSolomonCache, Shredder},
         },
@@ -911,20 +857,22 @@ mod tests {
         assert!(matches!(read_block(&blockstore, 5, 9), Block::Missing));
         assert!(matches!(read_block(&blockstore, 6, 9), Block::Opaque));
         assert!(matches!(read_block(&blockstore, 7, 9), Block::Opaque));
-        assert!(matches!(read_block(&blockstore, 9, 9), Block::Footer(read) if *read == footer));
+        assert!(
+            matches!(read_block(&blockstore, 9, 9), Block::Footer(read) if *read == FooterFacts::from(&footer))
+        );
         assert!(matches!(read_block(&blockstore, 12, 9), Block::Pending));
     }
 
     fn footer_closed_at(nanos: u64) -> Block {
         let (_, entries) = make_slot_entries(1, 0, 1);
-        Block::Footer(Box::new(BlockFooterV1 {
+        Block::Footer(Box::new(FooterFacts::from(&BlockFooterV1 {
             bank_hash: entries[0].hash,
             block_producer_time_nanos: nanos,
             block_user_agent: vec![],
             block_final_cert: None,
             skip_reward_cert: None,
             notar_reward_cert: None,
-        }))
+        })))
     }
 
     #[test]

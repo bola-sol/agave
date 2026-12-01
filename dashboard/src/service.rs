@@ -4,18 +4,21 @@
 
 use {
     crate::{
+        ask::Ask,
         collect::{
             Collector, CollectorShared, EpochInfo, FAILED_UNREAD, Replies, system_time_nanos,
         },
         config::DashboardConfig,
         context::{DashboardContext, StartProgress},
         history::{PACKED_SLOTS, SlotHistory},
+        host_history::HostHistory,
         meters::{METER_INTERVAL, Meters},
         metrics_tap::MetricsTap,
         proto::{Publisher, TOPIC_SUMMARY},
         refill::{self, Refilled},
         rewind_log::{Recorder, RewindLog, Settings},
         server,
+        source::{Direct, Source},
         startup::{GossipReadyReceiver, StartupPublisher, gossip_stake},
         tips::TipMeter,
         validator_info::ValidatorInfoCache,
@@ -39,6 +42,26 @@ use {
 /// Shares the process with replay and banking; two is generous for socket writes.
 const RUNTIME_THREADS: usize = 2;
 
+/// Rows merged at a time, the lock let go between so `slot.range` is answered meanwhile.
+const MERGE_CHUNK: usize = 4096;
+
+/// Slots read back below rooted that the collector has the ledger judge, the newest first.
+const MAX_UNSETTLED: usize = 16_384;
+
+/// Merges the rows a recording read back as into the history in use, a chunk at a time.
+fn merge_slots(history: &RwLock<SlotHistory>, read_back: &SlotHistory) -> usize {
+    let capacity = read_back.capacity();
+    let mut taken = 0usize;
+    let mut from = 0usize;
+    while from < capacity {
+        if let Ok(mut history) = history.write() {
+            taken = taken.saturating_add(history.merge_read_back(read_back, from, MERGE_CHUNK));
+        }
+        from = from.saturating_add(MERGE_CHUNK);
+    }
+    taken
+}
+
 const BOOT_POLL: Duration = Duration::from_millis(250);
 
 /// Fast enough that a slot never passes between two samples, which the slot ring depends on.
@@ -56,6 +79,7 @@ pub struct DashboardService {
     tip_payment_program_id: Option<Pubkey>,
     commission_bps: Option<u16>,
     history: Arc<RwLock<SlotHistory>>,
+    host_history: Arc<RwLock<HostHistory>>,
     info_cache: Arc<RwLock<ValidatorInfoCache>>,
     epochs: Arc<RwLock<Vec<EpochInfo>>>,
     replies: Arc<Replies>,
@@ -112,27 +136,50 @@ impl DashboardService {
                 }
             });
 
+        let host_history = Arc::new(RwLock::new(HostHistory::new()));
+
         // Listed before the recorder opens a segment of its own.
         let (refill, filler) = match &rewind {
             Some(rewind_log) => {
                 let segments = rewind_log.range();
                 let rewind_log = rewind_log.clone();
                 let exit = exit.clone();
+                let host_history = host_history.clone();
+                let history = history.clone();
                 let (sender, receiver) = crossbeam_channel::bounded(1);
                 let filler = thread::Builder::new()
                     .name("solDashFill".to_string())
                     .spawn(move || {
                         let started = Instant::now();
-                        let refilled =
+                        let mut refilled =
                             refill::read(&rewind_log, &segments, || exit.load(Ordering::Relaxed));
+                        // Behind whatever the meters have read while this ran, and not kept
+                        // for the collector, which has no use for it.
+                        if let Some(read_back) = refilled.host.take()
+                            && let Ok(mut history) = host_history.write()
+                        {
+                            history.merge(&read_back, timestamp());
+                        }
+                        let (rows, entries) = match refilled.slots.take() {
+                            Some(fill) => (
+                                merge_slots(&history, fill.read_back.history()),
+                                fill.entries,
+                            ),
+                            None => (0, 0),
+                        };
+                        if let Ok(history) = history.read() {
+                            refilled.unsettled = history.unsettled(MAX_UNSETTLED);
+                        }
                         log::info!(
-                            "dashboard: read back {} blocks and {} turns from {} segments in \
-                             {:?}, {} lines unread",
+                            "dashboard: read back {} blocks, {} turns and {rows} slot rows from \
+                             {entries} slot entries in {} segments in {:?}, {} lines unread, {} \
+                             slots left for the ledger to judge",
                             refilled.blocks.len(),
                             refilled.turns.len(),
                             refilled.segments,
                             started.elapsed(),
                             refilled.unread,
+                            refilled.unsettled.len(),
                         );
                         let _ = sender.send(refilled);
                     })?;
@@ -155,6 +202,19 @@ impl DashboardService {
         let allowed_hosts: Arc<[String]> = config.allowed_hosts.clone().into();
         log::info!("dashboard: answering to hosts {:?}", config.allowed_hosts);
 
+        let ask = config.ask.clone().and_then(|ask| match Ask::new(ask) {
+            Ok(ask) => {
+                log::info!(
+                    "dashboard: Ask questions go to {}",
+                    ask.model().unwrap_or("")
+                );
+                Some(Arc::new(ask))
+            }
+            Err(err) => {
+                log::warn!("dashboard: Ask stays on Chrome's model: {err}");
+                None
+            }
+        });
         let server = {
             let handles = server::Handles {
                 publisher: publisher.clone(),
@@ -163,6 +223,9 @@ impl DashboardService {
                 epochs: epochs.clone(),
                 replies: replies.clone(),
                 rewind: rewind.clone(),
+                host: host_history.clone(),
+                ask,
+                viewer_keys: config.ask_viewer_keys,
             };
             let exit = exit.clone();
             thread::Builder::new()
@@ -240,7 +303,11 @@ impl DashboardService {
                                 gossip_stake(cluster_info, &bank, &info_cache.read().unwrap())
                             },
                         );
-                        startup.lock().unwrap().publish_gossip(&publisher, stake);
+                        let mut startup = startup.lock().unwrap();
+                        // Read from another process, the wait comes as the validator reported it.
+                        let stake = stake.or_else(|| startup.reported_gossip().filter(|_| waiting));
+                        startup.publish_gossip(&publisher, stake);
+                        drop(startup);
                         thread::sleep(BOOT_POLL);
                     }
                     startup.lock().unwrap().publish_gossip(&publisher, None);
@@ -277,6 +344,7 @@ impl DashboardService {
             tip_payment_program_id: config.tip_payment_program_id,
             commission_bps: config.commission_bps,
             history,
+            host_history,
             info_cache,
             epochs,
             replies,
@@ -296,20 +364,24 @@ impl DashboardService {
         context: DashboardContext,
         frozen_banks: Option<BankNotificationReceiver>,
     ) -> io::Result<()> {
+        self.attach_source(Arc::new(Direct::new(context, frozen_banks)))
+    }
+
+    /// Starts the collector and meters on `src`.
+    pub fn attach_source(&mut self, src: Arc<dyn Source>) -> io::Result<()> {
         let info_cache = self.info_cache.clone();
         let failed_total = Arc::new(AtomicU64::new(FAILED_UNREAD));
 
         self.info_loader = Some({
-            let context = context.clone();
+            let src = src.clone();
             let info_cache = info_cache.clone();
             thread::Builder::new()
                 .name("solDashInfo".to_string())
                 .spawn(move || {
-                    let bank = context.bank_forks.read().unwrap().root_bank();
                     let started = std::time::Instant::now();
-                    let entries = crate::validator_info::scan_all(&bank);
+                    let (slot, entries) = src.validator_info_all();
                     let found = entries.len();
-                    let loaded = info_cache.write().unwrap().merge(bank.slot(), entries);
+                    let loaded = info_cache.write().unwrap().merge(slot, entries);
                     log::info!(
                         "dashboard: read validator info in {:?}, {found} accounts, {loaded} cached",
                         started.elapsed()
@@ -322,20 +394,22 @@ impl DashboardService {
             let publisher = self.publisher.clone();
             let startup_progress = self.startup_progress.clone();
             let started = self.started;
-            let context = context.clone();
+            let src = src.clone();
             let metrics_tap = self.metrics_tap.clone();
             let failed_total = failed_total.clone();
+            let host_history = self.host_history.clone();
             thread::Builder::new()
                 .name("solDashMeter".to_string())
                 .spawn(move || {
-                    let mut meters = Meters::new(
-                        context,
+                    let mut meters = Meters::with_source(
+                        src,
                         publisher,
                         startup_progress,
                         started,
                         metrics_tap,
                         failed_total,
                     );
+                    meters.keep_host_history(host_history);
                     while !exit.load(Ordering::Relaxed) {
                         meters.tick();
                         thread::sleep(METER_INTERVAL);
@@ -369,8 +443,7 @@ impl DashboardService {
                         metrics_tap,
                         failed_total,
                     };
-                    let mut collector =
-                        Collector::new(context, shared, tips, commission_bps, frozen_banks);
+                    let mut collector = Collector::with_source(src, shared, tips, commission_bps);
                     if let Some(refill) = refill {
                         collector.refill_from(refill);
                     }
@@ -386,6 +459,16 @@ impl DashboardService {
         // or startup progress would go stale in the gap.
         self.attached.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Publishes the validator's start as another process's events report it.
+    pub fn report_startup_from(&self, reported: crate::startup::SharedReported) {
+        self.startup.lock().unwrap().report_from(reported);
+    }
+
+    /// The tap the meters and collector read, for points observed in another process.
+    pub fn metrics_tap(&self) -> Arc<MetricsTap> {
+        self.metrics_tap.clone()
     }
 
     pub fn join(mut self) -> thread::Result<()> {
@@ -430,6 +513,8 @@ mod tests {
             tip_payment_program_id: None,
             commission_bps: None,
             history_dir: None,
+            ask: None,
+            ask_viewer_keys: false,
         };
         let mut service = DashboardService::start(
             config,

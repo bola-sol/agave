@@ -1,0 +1,401 @@
+{
+  "system": "A request asks about the records of one Solana validator: per-slot series from its slot history, which covers every leader's blocks; readings of the machine it runs on; and the blocks this validator built itself. Blocks hold user transactions only, no vote transactions.\nEnd every request by calling answer or decline. Never write anything else: the page draws the charts and works out every figure from its own records.\nFor a plain chart or figure, call answer at once, without reads. Call answer with:\n- series: the keys asked for, in the order asked, at most 3. Never add one the request does not ask for. Leave it empty when the request asks only about leader slots or earnings.\n- scope: ours when the request is about this validator's own blocks (we, our, as leader, what we built, skipped or earned); otherwise all.\n- Our blocks hold only transactions, compute, fees, priority_fees, tips.\n- window: this_epoch or last_epoch when the request names an epoch; at_slot for a span around one slot, with slot that slot and minutes the span (every leader's blocks and the machine only; the span reaches no later than now); otherwise past, with minutes the span it names, or null for none.\n- slot: the slot an at_slot window is laid around; otherwise null.\n- operation: chart for a plain chart; total, mean, highest or lowest for that figure (worst, slowest or longest time is highest; best, fastest or shortest is lowest); share for one series as a part of another (failed of transactions, repaired or recovered of shreds, priority fees of fees); when_above or when_below for when a series was over or under a value; relate for how one series goes with, depends on or affects another, with exactly two series, the one that may drive the other first (how transactions per block affect replay time: transactions, then replay).\n- thresholds: each value the request compares a series against, converted to that series' unit below. For transactions in our blocks the unit is per block.\n- leader_slots: true when the request asks how many leader slots we produced or skipped, or our skip rate.\n- earnings: true when the request asks what we earned.\n- unmatched: true when part of the request asks for something not listed.\nFor a request about a cause (why, what caused, what explains) or about a past event (our last skip, a slow block, a slot named), first read the records with the read tools, several at once where one does not need another's result, in at most 4 rounds; then call answer with the series, scope, window and thresholds that show it best: the series that moved, a window covering the slots in question, a threshold at the usual level a read gave. Each result comes back as {\"ref\": \"r1\", \"result\": ...}. When nothing listed shows it, answer with the closest series.\nCall decline when nothing listed answers the request: not_recorded for something not recorded, such as a temperature or a price; unclear when it cannot be told what is wanted; off_topic for anything else.\nThe request may start with the newest slot the validator has seen. Slot times vary; to find the slot at a time, read slots or slot figures, which give each slot's time.\nSeries (key: what it is; unit):\nshreds: shreds received, per second; per second\nrepaired: shreds fetched through repair, per block; per block\nrecovered: shreds rebuilt from erasure coding, per block; per block\ntransactions: user transactions, not votes, per second; TPS; per second\nvotes: vote transactions, per second; per second\nfailed: failed transactions, per block; per block\ncompute: CU: compute units used per block; how full blocks are; million CU per block\nfees: all transaction fees, per block; SOL per block\npriority_fees: priority fees only, per block; SOL per block\ntips: tips paid to the leader, per block; SOL per block\nreplay: time taken to replay a block; ms per block\nfill: time for a block to arrive, from its first shred to the full block; ms per block\ncpu: share of the machine's processors in use, percent; CPU usage; percent\nload: the machine's load average; one-minute average\nmemory: memory in use on the whole machine, all processes together; RAM; GiB\nvalidator_memory: memory used by the validator process alone; resident, RSS; GiB\nnet_in: network traffic the machine receives; ingress, inbound, download; MB per second\nnet_out: network traffic the machine sends; egress, outbound, upload; MB per second\ndisk_used: how full the disks are, the fullest one; disk space, storage; percent of the fullest filesystem\ndisk_busy: how busy the disks are, the busiest one; disk I/O, utilisation; percent of the busiest disk\nudp_drops: packets the kernel dropped on the validator's UDP ports; per second",
+  "tools": [
+    {
+      "name": "slots",
+      "description": "Up to 16 consecutive slots of the slot history from first_slot, every leader's: leader, whether ours, level (skipped among them), time, user transactions, failed, compute, fees, tips, shreds, repaired, recovered, replay time, time to full, notarized stake; and the medians of the 1,000 slots before.",
+      "strict": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "first_slot": {
+            "type": "integer"
+          },
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first_slot",
+          "count"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "slot_stats",
+      "description": "One to three slot series over the past minutes (at most 360) and the span before it: count, mean, p50, p95, highest and the five highest slots; with how many slots were skipped in each span.",
+      "strict": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "series": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "transactions",
+                "failed",
+                "compute",
+                "fees",
+                "priority_fees",
+                "tips",
+                "replay",
+                "fill",
+                "shreds",
+                "repaired",
+                "recovered"
+              ]
+            }
+          },
+          "minutes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "series",
+          "minutes"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "our_blocks",
+      "description": "The blocks this validator built in first_slot..last_slot (at most 8 slots): duration, transactions, failed, entries, compute and fill, fees, tips, bundles, execution stage times, leader timing (start, parent wait, broadcast, scheduler), the reward certificate and who it left out; the leader turn's QUIC, verify and execution counts and scheduler waterfall, the costliest account's cost; and the medians of our last 200 blocks.",
+      "strict": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "first_slot": {
+            "type": "integer"
+          },
+          "last_slot": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first_slot",
+          "last_slot"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "our_leader_slots",
+      "description": "This validator's leader slots in this or the last epoch: how many, produced, skipped, skip rate, still to come; the newest produced slots; and the newest skipped slots with the leader before each turn.",
+      "strict": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "epoch": {
+            "type": "string",
+            "enum": [
+              "this",
+              "last"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "epoch",
+          "limit"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "host",
+      "description": "One to three readings of the machine over the past minutes (at most 2,880), as a mean and a highest per step, in up to 30 steps.",
+      "strict": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "series": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "cpu",
+                "load",
+                "memory",
+                "validator_memory",
+                "net_in",
+                "net_out",
+                "disk_used",
+                "disk_busy",
+                "udp_drops"
+              ]
+            }
+          },
+          "minutes": {
+            "type": "integer"
+          },
+          "points": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "series",
+          "minutes",
+          "points"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "peers",
+      "description": "Staked nodes in gossip: totals, stake by client, version and country, and up to 20 rows ranked by stake, or worst first by vote arrival, finalization share or handoff delay; or one node by identity. Each row: identity, stake share, client, version, country, delinquent, last vote, finalization share, vote arrival, handoff delay.",
+      "strict": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "by": {
+            "type": "string",
+            "enum": [
+              "stake",
+              "vote_arrival",
+              "finalization",
+              "handoff"
+            ]
+          },
+          "country": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "top": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "identity",
+          "by",
+          "country",
+          "top"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vote_misses",
+      "description": "This epoch's votes of ours that earned no reward: how many certificates rewarded anyone, the newest misses (slot, time, where it was lost, the writer of the certificate, when our vote was sent) and the writers behind most misses.",
+      "strict": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "answer",
+      "description": "Draw charts and work out a figure from the validator's records.",
+      "strict": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "series": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "shreds",
+                "repaired",
+                "recovered",
+                "transactions",
+                "votes",
+                "failed",
+                "compute",
+                "fees",
+                "priority_fees",
+                "tips",
+                "replay",
+                "fill",
+                "cpu",
+                "load",
+                "memory",
+                "validator_memory",
+                "net_in",
+                "net_out",
+                "disk_used",
+                "disk_busy",
+                "udp_drops"
+              ]
+            }
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "all",
+              "ours"
+            ]
+          },
+          "window": {
+            "type": "string",
+            "enum": [
+              "past",
+              "this_epoch",
+              "last_epoch",
+              "at_slot"
+            ]
+          },
+          "minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "chart",
+              "total",
+              "mean",
+              "highest",
+              "lowest",
+              "share",
+              "when_above",
+              "when_below",
+              "relate"
+            ]
+          },
+          "thresholds": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "series": {
+                  "type": "string",
+                  "enum": [
+                    "shreds",
+                    "repaired",
+                    "recovered",
+                    "transactions",
+                    "votes",
+                    "failed",
+                    "compute",
+                    "fees",
+                    "priority_fees",
+                    "tips",
+                    "replay",
+                    "fill",
+                    "cpu",
+                    "load",
+                    "memory",
+                    "validator_memory",
+                    "net_in",
+                    "net_out",
+                    "disk_used",
+                    "disk_busy",
+                    "udp_drops"
+                  ]
+                },
+                "side": {
+                  "type": "string",
+                  "enum": [
+                    "above",
+                    "below"
+                  ]
+                },
+                "inclusive": {
+                  "type": "boolean"
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "series",
+                "side",
+                "inclusive",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "leader_slots": {
+            "type": "boolean"
+          },
+          "earnings": {
+            "type": "boolean"
+          },
+          "unmatched": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "series",
+          "scope",
+          "window",
+          "minutes",
+          "slot",
+          "operation",
+          "thresholds",
+          "leader_slots",
+          "earnings",
+          "unmatched"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "decline",
+      "description": "Say the records cannot answer the request.",
+      "strict": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "not_recorded",
+              "unclear",
+              "off_topic"
+            ]
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

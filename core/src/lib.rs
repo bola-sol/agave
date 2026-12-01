@@ -8,10 +8,12 @@
 //!
 
 pub mod admin_rpc_post_init;
+pub mod bank_state_events;
 pub mod banking_simulation;
 pub mod banking_stage;
 pub mod banking_trace;
 pub(crate) mod block_creation_loop;
+pub mod block_events;
 pub mod cluster_info_vote_listener;
 pub mod cluster_slots_service;
 pub mod commitment_service;
@@ -22,8 +24,12 @@ pub mod drop_bank_service;
 pub mod epoch_specs;
 pub mod fetch_stage;
 pub mod forwarding_stage;
+pub mod frozen_bank_events;
 pub mod gen_keys;
+pub mod ledger_events;
+pub mod metric_events;
 pub mod next_leader;
+pub mod node_events;
 pub mod optimistic_confirmation_verifier;
 pub mod repair;
 pub mod replay_stage;
@@ -32,11 +38,14 @@ mod result;
 pub mod sample_performance_service;
 #[cfg(unix)]
 mod scheduler_bindings_server;
+pub mod set_events;
+pub mod shred_fetch_events;
 mod shred_fetch_stage;
 pub mod sigverify;
 pub mod sigverify_stage;
 pub mod snapshot_packager_service;
 pub mod staked_nodes_updater_service;
+pub mod start_events;
 pub mod stats_reporter_service;
 pub mod system_monitor_service;
 pub mod tpu;

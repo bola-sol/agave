@@ -11497,7 +11497,7 @@ body {
   }
 }
 
-/* Five tabs on a phone: the short label, then a narrower gap. */
+/* The tabs on a phone: the short label, then a narrower gap. */
 .nav-short {
   display: none;
 }
@@ -11893,4 +11893,699 @@ body {
 
 .cl-board .cl-continents {
   margin-bottom: 8px;
+}
+
+/* ---- Ask page ---- */
+
+.ask,
+.ask-answers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  min-width: 0;
+}
+
+.ask-answers:empty {
+  display: none;
+}
+
+.ask-box .card-head {
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.ask-form {
+  display: flex;
+  gap: 8px;
+}
+
+.ask-input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  font: inherit;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.ask-input::placeholder {
+  color: var(--text-faint);
+}
+
+.ask-input:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.ask-send {
+  flex: none;
+  margin: 0;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel-raised);
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ask-send:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ask-example:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ask-send:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ask-example:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ask-input:disabled {
+  opacity: 0.5;
+}
+
+.ask-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ask-example {
+  margin: 0;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-dim);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ask-example:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-raised);
+}
+
+/* A viewer's own key: a fold under the examples, closed until asked for. */
+.ask-key summary {
+  width: fit-content;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.ask-key-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 220px);
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+
+.ask-key-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.ask-key-field input {
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  font: inherit;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.ask-key-remember {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.ask-key-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Beside nothing that stretches them, as the box does in the ask form. */
+.ask-key-actions .ask-send {
+  padding: 6px 16px;
+}
+
+.ask-key-forget {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text-dim);
+  text-decoration: underline dotted;
+  cursor: pointer;
+}
+
+.ask-key-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+@media (max-width: 700px) {
+  .ask-key-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ask-key-actions {
+    justify-content: flex-start;
+  }
+}
+
+.ask-download {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.ask-download .ask-plain {
+  flex: 1 1 240px;
+}
+
+.ask-download .ask-send {
+  padding: 6px 16px;
+}
+
+.ask-progress {
+  flex: 1 1 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--panel-raised);
+  overflow: hidden;
+}
+
+.ask-progress span {
+  display: block;
+  height: 100%;
+  background: var(--good);
+}
+
+.ask-answer {
+  gap: 10px;
+}
+
+/* An answer with its close button over the card's top right corner. */
+.ask-item {
+  position: relative;
+  min-width: 0;
+}
+
+.ask-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.ask-close:hover,
+.ask-close:focus-visible {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.ask-close svg {
+  width: 12px;
+  height: 12px;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  fill: none;
+}
+
+/* The request and its toggles keep clear of the close button. */
+.ask-item .ask-head,
+.ask-item .ask-answer > .ask-asked {
+  padding-right: 32px;
+}
+
+.ask-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 16px;
+}
+
+.ask-asked {
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* Beside the window toggle, the request takes the room; on a narrow card the toggle wraps under it. */
+.ask-head .ask-asked {
+  flex: 1 1 240px;
+}
+
+.ask-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--warn);
+}
+
+/* One chart takes the card's width; two or three sit side by side where each has room. */
+.ask-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 10px;
+}
+
+.ask-series {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+
+/* Alone, it is the card's own content, with no frame of its own. */
+.ask-series:only-child {
+  padding: 0;
+  border: 0;
+}
+
+.ask-plain {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+/* As tall as the figures and chart that replace it, so the cards below do not move. */
+.ask-waiting {
+  min-height: 228px;
+}
+
+.ask-source {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+.ask-read {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12px;
+}
+
+.ask-read-label {
+  color: var(--text-faint);
+}
+
+.ask-read-series {
+  color: var(--text);
+}
+
+.ask-read-unit {
+  color: var(--text-dim);
+}
+
+.ask-closest {
+  padding: 1px 6px;
+  border: 1px solid var(--warn);
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--warn);
+  white-space: nowrap;
+}
+
+.ask-windows,
+.ask-scope {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ask-headline {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ask-headline-label {
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.ask-headline.is-warn .ask-headline-label {
+  color: var(--warn);
+}
+
+.ask-headline-value {
+  font-family: var(--mono);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.ask-headline-detail {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+
+/* Heard, not seen: the card's figures for a screen reader. */
+.ask-announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ask-unfit {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.ask-figures {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+
+.ask-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ask-figure-label {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.ask-figure-value {
+  font-family: var(--mono);
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ask-chart {
+  min-width: 0;
+}
+
+.ask-plot {
+  position: relative;
+  margin-top: 6px;
+  padding-left: 44px;
+}
+
+.ask-plot svg {
+  display: block;
+  width: 100%;
+  height: 150px;
+  overflow: visible;
+}
+
+.ask-tick {
+  position: absolute;
+  left: 0;
+  width: 38px;
+  text-align: right;
+  transform: translateY(-50%);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--text-faint);
+}
+
+.ask-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.ask-base {
+  stroke: var(--text-faint);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.ask-line {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.ask-area {
+  fill: color-mix(in srgb, var(--flow) 22%, var(--panel));
+}
+
+.ask-bar {
+  fill: color-mix(in srgb, var(--flow) 55%, var(--panel));
+}
+
+.ask-model {
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-raised);
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  cursor: help;
+}
+
+/* A dot per pair: a zero-length stroke with a round cap, kept round on the stretched plot. */
+.ask-dots {
+  fill: none;
+  stroke: color-mix(in srgb, var(--flow) 70%, var(--panel));
+  stroke-width: 3;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+/* The plot takes the pointer and the arrow keys; a sideways drag on a phone reads, an upright one scrolls. */
+.ask-plot {
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.ask-plot:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.ask-cross {
+  stroke: var(--text-dim);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.ask-dot-picked {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 7;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.ask-bar.is-picked {
+  fill: var(--text-dim);
+}
+
+/* Two lines held for the readout, so the chart below does not move as values come and go. */
+.ask-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-height: 32px;
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text);
+}
+
+/* Values and link wrap to three lines on a phone; held, so a tap does not move the chart under it. */
+@media (max-width: 700px) {
+  .ask-readout {
+    min-height: 48px;
+  }
+}
+
+/* Heard, not seen: the readout as a screen reader speaks it after an arrow key. */
+.ask-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ask-readout-hint {
+  font-family: var(--sans);
+  color: var(--text-faint);
+}
+
+.ask-readout-link {
+  color: var(--text-dim);
+  text-decoration: underline dotted;
+  white-space: nowrap;
+}
+
+.ask-trend {
+  stroke: var(--text);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+  vector-effect: non-scaling-stroke;
+}
+
+/* The spans a condition held: terracotta, as the accent means "now". */
+.ask-span {
+  fill: color-mix(in srgb, var(--warn) 16%, transparent);
+}
+
+.ask-threshold {
+  stroke: var(--text-dim);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.ask-threshold-label {
+  position: absolute;
+  right: 0;
+  transform: translateY(-100%);
+  padding: 0 2px;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--text-dim);
+  background: var(--panel);
+  pointer-events: none;
+}
+
+/* The slot a window is laid around: a line where it was and its number at the top. */
+.ask-anchor {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.ask-anchor-label {
+  position: absolute;
+  top: 0;
+  transform: translate(-50%, -100%);
+  padding: 0 2px;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 12px;
+  white-space: nowrap;
+  color: var(--accent);
+  pointer-events: none;
+}
+
+.ask-anchor-label-end {
+  transform: translate(-100%, -100%);
+}
+
+.ask-anchor-label-start {
+  transform: translate(0, -100%);
+}
+
+.ask-x {
+  display: flex;
+  justify-content: space-between;
+  margin: 4px 0 0 44px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+@media (max-width: 700px) {
+  .ask-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ask-windows,
+  .ask-scope {
+    margin-left: 0;
+  }
+
+  /* Two rows of figures there. */
+  .ask-waiting {
+    min-height: 297px;
+  }
+}
+
+/* The toggles always wrap under the request here, below the close button, so only the request
+   keeps clear; a request's own window then fits as a fourth button at 320px. */
+@media (max-width: 400px) {
+  .ask-item .ask-head {
+    padding-right: 0;
+  }
+
+  .ask-item .ask-head .ask-asked {
+    padding-right: 32px;
+  }
+
+  .ask-windows button {
+    padding: 3px 8px;
+  }
 }

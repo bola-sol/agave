@@ -209,6 +209,17 @@ impl Fixture {
         Collector::new(self.ctx.clone(), shared, None, None, frozen_banks)
     }
 
+    /// What `node.info` carries besides the banks, over the same handles.
+    pub fn node_facts(&self) -> solana_core::bank_state_events::NodeFacts {
+        let ctx = &self.ctx;
+        solana_core::bank_state_events::NodeFacts {
+            cluster_info: ctx.cluster_info.clone(),
+            ledger_path: ctx.blockstore.ledger_path().clone(),
+            account_paths: ctx.account_paths.clone(),
+            snapshot_config: ctx.snapshot_config.clone(),
+        }
+    }
+
     pub fn meters(&self) -> Meters {
         // A tap of its own rather than the process-wide one, which would carry
         // whatever the rest of the suite measured.

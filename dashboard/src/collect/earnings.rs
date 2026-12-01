@@ -1,22 +1,20 @@
 //! This epoch's inflation reward to our vote account, split into voting and the producer bonus our
 //! blocks earn for the votes their reward certificates carry.
 
-use {
-    super::{Collector, count_epoch_credits},
-    crate::certs,
-    serde::Serialize,
-    solana_account::ReadableAccount,
-    solana_clock::{Epoch, Slot},
-    solana_entry::block_component::BlockFooterV1,
-    solana_ledger::blockstore::Blockstore,
-    solana_pubkey::Pubkey,
-    solana_runtime::{bank::Bank, epoch_stakes::BLSPubkeyToRankMap},
-};
-
 /// Where the runtime keeps each epoch's inflation: `vote_reward_account` under the alpenglow
 /// feature id.
-const VOTE_REWARD_ACCOUNT: Pubkey =
-    Pubkey::from_str_const("3vJzniWALu2qGFJ1ZY6JD3Y2ZmA5zWqmVdDX7yBXHgu7");
+pub(crate) const VOTE_REWARD_ACCOUNT: solana_pubkey::Pubkey =
+    solana_pubkey::Pubkey::from_str_const("3vJzniWALu2qGFJ1ZY6JD3Y2ZmA5zWqmVdDX7yBXHgu7");
+use {
+    super::Collector,
+    crate::{
+        certs::{self, FooterFacts},
+        source::{BankView, Ranks, Source},
+    },
+    serde::Serialize,
+    solana_clock::{Epoch, Slot},
+    solana_pubkey::Pubkey,
+};
 
 const BLOCKS_PER_TICK: usize = 64;
 
@@ -97,26 +95,23 @@ fn block_bonus(
     })
 }
 
-fn rank_stakes(map: &BLSPubkeyToRankMap) -> impl Iterator<Item = u64> + '_ {
-    (0..map.len()).map(|rank| {
-        map.get_pubkey_stake_entry(rank)
-            .map_or(0, |entry| entry.stake.get())
-    })
+fn rank_stakes(map: &dyn Ranks) -> impl Iterator<Item = u64> + '_ {
+    (0..map.len()).map(|rank| map.entry(rank).map_or(0, |entry| entry.stake))
 }
 
 /// Ranks in either reward certificate; `None` where one does not decode.
-fn paid_ranks(footer: &BlockFooterV1, len: usize) -> Option<Vec<bool>> {
+fn paid_ranks(footer: &FooterFacts, len: usize) -> Option<Vec<bool>> {
     let mut paid = vec![false; len];
     let mut mark = |ranks: Vec<bool>| {
         for (flag, set) in paid.iter_mut().zip(ranks) {
             *flag |= set;
         }
     };
-    if let Some(cert) = &footer.notar_reward_cert {
-        mark(certs::decode_paid(cert.bitmap(), len)?);
+    if let Some(bitmap) = &footer.notar_bitmap {
+        mark(certs::decode_paid(bitmap, len)?);
     }
-    if let Some(cert) = &footer.skip_reward_cert {
-        mark(certs::decode_paid(cert.to_bitmap(), len)?);
+    if let Some(bitmap) = &footer.skip_bitmap {
+        mark(certs::decode_paid(bitmap, len)?);
     }
     Some(paid)
 }
@@ -129,8 +124,8 @@ enum BlockRead {
 
 /// A skipped block of ours earns nothing of what its certificate could have paid.
 fn read_bonus(
-    blockstore: &Blockstore,
-    bank: &Bank,
+    src: &dyn Source,
+    bank: &dyn BankView,
     slot: Slot,
     inflation: &Inflation,
     held_from: Slot,
@@ -139,7 +134,7 @@ fn read_bonus(
     if slot < held_from {
         return BlockRead::Unread;
     }
-    let block = certs::read_block(blockstore, slot, bank.slot());
+    let block = src.block(slot, bank.slot());
     let footer = match block {
         certs::Block::Pending => return BlockRead::Pending,
         certs::Block::Opaque => return BlockRead::Unread,
@@ -153,7 +148,7 @@ fn read_bonus(
     let Some(stakes) = bank.epoch_stakes_from_slot(rewarded) else {
         return BlockRead::Unread;
     };
-    let map = stakes.bls_pubkey_to_rank_map();
+    let map = stakes.ranks.as_ref();
     let paid = match &footer {
         Some(footer) => match paid_ranks(footer, map.len()) {
             Some(paid) => paid,
@@ -161,7 +156,7 @@ fn read_bonus(
         },
         None => vec![false; map.len()],
     };
-    let (got, full) = block_bonus(rank_stakes(map).zip(paid), inflation, stakes.total_stake());
+    let (got, full) = block_bonus(rank_stakes(map).zip(paid), inflation, stakes.total_stake);
     BlockRead::Counted { got, full }
 }
 
@@ -186,64 +181,77 @@ pub(super) struct EarningsWalk {
     bonus: u64,
     bonus_lost: u64,
     unread: u32,
+    /// The figures last published, kept while a block is still to arrive.
+    shown: Option<EpochEarnings>,
+}
+
+impl EarningsWalk {
+    /// Reads up to `BLOCKS_PER_TICK` more of our blocks up to `root`; whether all are read.
+    fn advance(&mut self, root: Slot, mut read: impl FnMut(Slot) -> BlockRead) -> bool {
+        let mut count = 0usize;
+        while let Some(slot) = self.leader_slots.get(self.next).copied() {
+            if slot > root || count == BLOCKS_PER_TICK {
+                break;
+            }
+            match read(slot) {
+                BlockRead::Pending => break,
+                BlockRead::Unread => self.unread = self.unread.saturating_add(1),
+                BlockRead::Counted { got, full } => {
+                    self.bonus = self.bonus.saturating_add(got);
+                    self.bonus_lost = self.bonus_lost.saturating_add(full.saturating_sub(got));
+                }
+            }
+            self.next = self.next.saturating_add(1);
+            count = count.saturating_add(1);
+        }
+        self.leader_slots
+            .get(self.next)
+            .is_none_or(|slot| *slot > root)
+    }
 }
 
 impl Collector {
-    pub(super) fn collect_earnings(&mut self, root_bank: &Bank) {
+    pub(super) fn collect_earnings(&mut self, root_bank: &dyn BankView) {
         let earnings = self.read_earnings(root_bank);
         self.debounces
             .epoch_earnings
             .publish(&self.publisher, earnings);
     }
 
-    /// `None` until every block of ours the root has passed is read.
-    fn read_earnings(&mut self, bank: &Bank) -> Option<EpochEarnings> {
+    /// `None` until every block of ours the root has passed is read, then the last figures while
+    /// one is still to arrive.
+    fn read_earnings(&mut self, bank: &dyn BankView) -> Option<EpochEarnings> {
         if !bank.is_alpenglow() {
             return None;
         }
         let epoch = bank.epoch();
-        let me = self.ctx.identity();
+        let me = self.src.identity();
         if self.earnings.key != Some((epoch, me)) {
             self.earnings = self.start_earnings(bank, epoch, me)?;
         }
         let rates = self.earnings.rates?;
         let inflation = rates.inflation;
         let root = bank.slot();
+        let src = self.src.as_ref();
+        // Another process's blocks were read before cleanup; a cleaned one comes unreadable.
+        let held_from = if src.direct().is_some() {
+            src.lowest_slot()
+        } else {
+            0
+        };
         let walk = &mut self.earnings;
-        let mut read = 0usize;
-        let mut held_from = None;
-        while let Some(slot) = walk.leader_slots.get(walk.next).copied() {
-            if slot > root || read == BLOCKS_PER_TICK {
-                break;
-            }
-            let held_from = *held_from.get_or_insert_with(|| self.ctx.blockstore.lowest_slot());
-            match read_bonus(&self.ctx.blockstore, bank, slot, &inflation, held_from) {
-                BlockRead::Pending => break,
-                BlockRead::Unread => walk.unread = walk.unread.saturating_add(1),
-                BlockRead::Counted { got, full } => {
-                    walk.bonus = walk.bonus.saturating_add(got);
-                    walk.bonus_lost = walk.bonus_lost.saturating_add(full.saturating_sub(got));
-                }
-            }
-            walk.next = walk.next.saturating_add(1);
-            read = read.saturating_add(1);
-        }
-        if walk
-            .leader_slots
-            .get(walk.next)
-            .is_some_and(|slot| *slot <= root)
-        {
-            return None;
+        if !walk.advance(root, |slot| {
+            read_bonus(src, bank, slot, &inflation, held_from)
+        }) {
+            return walk.shown;
         }
 
-        let vote_accounts = bank.vote_accounts();
-        let (_, account) = vote_accounts.get(&self.ctx.vote_account)?;
-        let view = account.vote_state_view();
-        let voting = count_epoch_credits(view, epoch).saturating_sub(walk.bonus);
+        let row = bank.vote_row(&self.src.vote_account())?;
+        let voting = row.credits_in(epoch).saturating_sub(walk.bonus);
         let start = bank.epoch_schedule().get_first_slot_in_epoch(epoch);
         let passed = root.saturating_sub(start).saturating_add(1);
         let blocks = u64::try_from(walk.leader_slots.len()).unwrap_or(u64::MAX);
-        Some(EpochEarnings {
+        let earnings = EpochEarnings {
             epoch,
             voting,
             voting_lost: passed
@@ -253,13 +261,20 @@ impl Collector {
             bonus: walk.bonus,
             bonus_lost: walk.bonus_lost,
             bonus_max: blocks.saturating_mul(rates.full_block),
-            commission_bps: view.inflation_rewards_commission(),
+            commission_bps: row.inflation_rewards_commission_bps,
             unread: walk.unread,
-        })
+        };
+        self.earnings.shown = Some(earnings);
+        Some(earnings)
     }
 
     /// Latched once the schedule is in hand; reading it walks the whole epoch.
-    fn start_earnings(&self, bank: &Bank, epoch: Epoch, me: Pubkey) -> Option<EarningsWalk> {
+    fn start_earnings(
+        &self,
+        bank: &dyn BankView,
+        epoch: Epoch,
+        me: Pubkey,
+    ) -> Option<EarningsWalk> {
         Some(EarningsWalk {
             key: Some((epoch, me)),
             rates: self.read_rates(bank, epoch),
@@ -268,13 +283,13 @@ impl Collector {
         })
     }
 
-    fn read_rates(&self, bank: &Bank, epoch: Epoch) -> Option<Rates> {
-        let inflation = read_inflation(bank.get_account(&VOTE_REWARD_ACCOUNT)?.data(), epoch)?;
+    fn read_rates(&self, bank: &dyn BankView, epoch: Epoch) -> Option<Rates> {
+        let inflation = read_inflation(&bank.account_data(&VOTE_REWARD_ACCOUNT)?, epoch)?;
         let stakes = bank.epoch_stakes(epoch)?;
-        let total = stakes.total_stake();
-        let map = stakes.bls_pubkey_to_rank_map();
-        let rank = *map.get_rank_for_vote_pubkey(&self.ctx.vote_account)?;
-        let ours = map.get_pubkey_stake_entry(usize::from(rank))?.stake.get();
+        let total = stakes.total_stake;
+        let map = stakes.ranks.as_ref();
+        let rank = map.rank_of(&self.src.vote_account())?;
+        let ours = map.entry(usize::from(rank))?.stake;
         let all_paid = rank_stakes(map).map(|stake| (stake, true));
         let (_, full_block) = block_bonus(all_paid, &inflation, total);
         Some(Rates {
@@ -313,10 +328,32 @@ mod tests {
         let fixture = crate::fixture::fixture();
         let bank = fixture.advance_to(20);
         let inflation = read_inflation(&bytes(MAINNET), 1079).unwrap();
-        let read =
-            |held_from| read_bonus(&fixture.ctx.blockstore, &bank, 12, &inflation, held_from);
+        let src = crate::source::Direct::new(fixture.ctx.clone(), None);
+        let read = |held_from| read_bonus(&src, bank.as_ref(), 12, &inflation, held_from);
         assert!(matches!(read(0), BlockRead::Counted { got: 0, .. }));
         assert!(matches!(read(13), BlockRead::Unread));
+    }
+
+    #[test]
+    fn test_the_walk_stops_at_a_pending_block_and_resumes_from_it() {
+        let mut walk = EarningsWalk {
+            leader_slots: vec![4, 5, 6, 40],
+            ..EarningsWalk::default()
+        };
+        let first = |slot: Slot| match slot {
+            4 => BlockRead::Counted { got: 3, full: 5 },
+            5 => BlockRead::Pending,
+            _ => BlockRead::Counted { got: 1, full: 1 },
+        };
+        assert!(!walk.advance(20, first));
+        assert_eq!((walk.next, walk.bonus, walk.bonus_lost), (1, 3, 2));
+        // Slot 40 is past the root.
+        let then = |slot: Slot| match slot {
+            5 => BlockRead::Unread,
+            _ => BlockRead::Counted { got: 1, full: 1 },
+        };
+        assert!(walk.advance(20, then));
+        assert_eq!((walk.next, walk.bonus, walk.unread), (3, 4, 1));
     }
 
     #[test]

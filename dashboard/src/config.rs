@@ -2,6 +2,7 @@
 //! that reads it.
 
 use {
+    crate::ask::AskConfig,
     solana_pubkey::Pubkey,
     std::{net::SocketAddr, path::PathBuf},
 };
@@ -16,6 +17,10 @@ pub struct DashboardConfig {
     pub commission_bps: Option<u16>,
     /// Where the feed is recorded for rewinding; nothing is written without it.
     pub history_dir: Option<PathBuf>,
+    /// The owner's key for a hosted model on the Ask page; no call goes out without it.
+    pub ask: Option<AskConfig>,
+    /// The Ask page may take a viewer's own key and call Anthropic from their browser.
+    pub ask_viewer_keys: bool,
 }
 
 impl DashboardConfig {
@@ -26,6 +31,8 @@ impl DashboardConfig {
             tip_payment_program_id: None,
             commission_bps: None,
             history_dir: None,
+            ask: None,
+            ask_viewer_keys: false,
         }
     }
 }

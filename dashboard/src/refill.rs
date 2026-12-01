@@ -1,11 +1,15 @@
-//! Our blocks, turns and per-slot reports read back from the rewind log at startup, so a restart keeps
-//! the slot page's history.
+//! Our blocks, turns, per-slot reports, every slot's row and host readings read back from the rewind
+//! log at startup, so a restart keeps the history the pages draw.
 
 use {
     crate::{
+        catch_up::IN_STEP_SLOTS,
+        history::{PACKED_SLOTS, ReadBack},
+        host_history::HostHistory,
         metrics_tap::{SlotCost, SlotWaterfall, keep_newest},
         produced::{BlockFees, MAX_HELD_BLOCKS, ProducedBlock},
         rewind_log::RewindLog,
+        slots::SlotEntry,
         turns::LeaderTurn,
     },
     serde::de::DeserializeOwned,
@@ -15,16 +19,25 @@ use {
 
 const PREFIX: &str = r#"{"topic":"summary","key":""#;
 
+const SLOT_PREFIX: &str = r#"{"topic":"slot","key":""#;
+
 const VALUE: &str = r#"","value":"#;
 
 /// What the log held of ours, each slot as last recorded.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Refilled {
     pub blocks: BTreeMap<Slot, ProducedBlock>,
     pub turns: BTreeMap<Slot, LeaderTurn>,
     pub waterfalls: BTreeMap<Slot, SlotWaterfall>,
     pub costs: BTreeMap<Slot, SlotCost>,
     pub fees: BTreeMap<Slot, BlockFees>,
+    /// The host's readings, binned by when each was recorded; `None` with none read, and once the
+    /// service has taken them.
+    pub host: Option<HostHistory>,
+    /// Every slot's row as last recorded; `None` with none read, and once the service has taken it.
+    pub slots: Option<SlotFill>,
+    /// Slots read back below rooted, newest first, for the collector to have the ledger judge.
+    pub unsettled: Vec<Slot>,
     pub segments: usize,
     /// Lines with one of our keys that did not parse.
     pub unread: usize,
@@ -38,26 +51,92 @@ pub fn read(log: &RewindLog, segments: &[(u64, u64, usize)], stop: impl Fn() -> 
         if stop() {
             break;
         }
+        if let Some(host) = &mut refilled.host {
+            host.begin_segment();
+        }
+        // The opening copy can take several blocks, held until the first that is not one.
+        let mut opening = Vec::new();
         for block in 0..*blocks {
             // A segment pruned since it was listed reads as nothing.
             let Some(block) = log.read(*start, block) else {
                 break;
             };
-            for line in block.text.lines() {
-                refilled.apply(line);
+            if block.keyframe {
+                opening.push(block.text);
+                continue;
             }
+            refilled.apply_opening(&mut opening);
+            refilled.apply_block(&block.text, false);
         }
+        refilled.apply_opening(&mut opening);
         refilled.segments = refilled.segments.saturating_add(1);
     }
     refilled.finish();
     refilled
 }
 
-/// The key and the value's text of a summary line, the rest unparsed.
-fn split(line: &str) -> Option<(&str, &str)> {
+/// A slot line's key and its value's text.
+fn split_slot(line: &str) -> Option<(&str, &str)> {
     let (_, json) = line.split_once(' ')?;
-    let (key, value) = json.strip_prefix(PREFIX)?.split_once(VALUE)?;
+    let (key, value) = json.strip_prefix(SLOT_PREFIX)?.split_once(VALUE)?;
     Some((key, value.strip_suffix('}')?))
+}
+
+/// The slot rows a recording holds, and which run of the process is being read and whether it was
+/// still catching up then. A run begins where the start time changes.
+pub struct SlotFill {
+    pub read_back: ReadBack,
+    run: u16,
+    started: Option<u64>,
+    catching_up: bool,
+    caught: bool,
+    /// Slot entries read.
+    pub entries: usize,
+}
+
+impl SlotFill {
+    fn new() -> Self {
+        Self {
+            read_back: ReadBack::new(PACKED_SLOTS),
+            run: 0,
+            started: None,
+            catching_up: false,
+            caught: false,
+            entries: 0,
+        }
+    }
+
+    fn note_start(&mut self, nanos: u64) {
+        if self.started != Some(nanos) {
+            self.started = Some(nanos);
+            self.run = self.run.wrapping_add(1);
+            self.catching_up = false;
+            self.caught = false;
+        }
+    }
+
+    fn note_behind(&mut self, behind: Option<u64>) {
+        if !self.caught && behind.is_some_and(|slots| slots > IN_STEP_SLOTS) {
+            self.catching_up = true;
+        }
+    }
+
+    fn note_caught(&mut self) {
+        self.caught = true;
+        self.catching_up = false;
+    }
+
+    fn apply(&mut self, entry: &SlotEntry) {
+        self.read_back.apply(entry, self.run, self.catching_up);
+        self.entries = self.entries.saturating_add(1);
+    }
+}
+
+/// When a summary line was recorded, its key and its value's text, the rest unparsed.
+fn split(line: &str) -> Option<(u64, &str, &str)> {
+    let (at_ms, json) = line.split_once(' ')?;
+    let (key, value) = json.strip_prefix(PREFIX)?.split_once(VALUE)?;
+    Some((at_ms.parse().ok()?, key, value.strip_suffix('}')?))
 }
 
 fn parse<T: DeserializeOwned>(value: &str) -> Option<T> {
@@ -65,11 +144,45 @@ fn parse<T: DeserializeOwned>(value: &str) -> Option<T> {
 }
 
 impl Refilled {
-    fn apply(&mut self, line: &str) {
-        let Some((key, value)) = split(line) else {
+    /// A segment's opening copy is in key order, so its start time is taken first: a run's state
+    /// read from that copy is the run's, not the one before.
+    fn apply_opening(&mut self, blocks: &mut Vec<String>) {
+        let starts: Vec<&str> = blocks
+            .iter()
+            .flat_map(|text| text.lines())
+            .filter(|line| split(line).is_some_and(|(_, key, _)| key == "startup_time_nanos"))
+            .collect();
+        for line in starts {
+            self.apply(line, true);
+        }
+        for text in blocks.drain(..) {
+            self.apply_block(&text, true);
+        }
+    }
+
+    fn apply_block(&mut self, text: &str, opening: bool) {
+        for line in text.lines() {
+            self.apply(line, opening);
+        }
+    }
+
+    /// `opening` for a line of a segment's own copy of what a joining page is sent.
+    fn apply(&mut self, line: &str, opening: bool) {
+        let Some((at_ms, key, value)) = split(line) else {
+            self.apply_slot(line);
             return;
         };
         let read = match key {
+            "startup_time_nanos" => parse(value).map(|nanos: u64| self.fill().note_start(nanos)),
+            "behind_cluster" => {
+                parse(value).map(|behind: Option<u64>| self.fill().note_behind(behind))
+            }
+            "caught_up_time_nanos" => parse(value).map(|_: u64| self.fill().note_caught()),
+            "host" | "network" | "ingest_paths" => self
+                .host
+                .get_or_insert_with(HostHistory::new)
+                .note_recorded(at_ms, key, value, opening)
+                .and_then(|read| read.then_some(())),
             "produced_block" => parse(value).map(|block: ProducedBlock| {
                 self.blocks.insert(block.slot, block);
             }),
@@ -102,6 +215,30 @@ impl Refilled {
             }),
             "block_fees" => parse(value).map(|fees: BlockFees| {
                 self.fees.insert(fees.slot, fees);
+            }),
+            _ => return,
+        };
+        if read.is_none() {
+            self.unread = self.unread.saturating_add(1);
+        }
+    }
+
+    fn fill(&mut self) -> &mut SlotFill {
+        self.slots.get_or_insert_with(SlotFill::new)
+    }
+
+    /// A slot's entry, or the overview of the newest, each as the collector last sent it.
+    fn apply_slot(&mut self, line: &str) {
+        let Some((key, value)) = split_slot(line) else {
+            return;
+        };
+        let read = match key {
+            "update" => parse(value).map(|entry: SlotEntry| self.fill().apply(&entry)),
+            "overview" => parse(value).map(|entries: Vec<SlotEntry>| {
+                let fill = self.fill();
+                for entry in &entries {
+                    fill.apply(entry);
+                }
             }),
             _ => return,
         };
@@ -146,7 +283,7 @@ mod tests {
         crate::{
             metrics_tap::{SchedulerSource, SchedulerTotals},
             produced::{sample_block as block, tests::turn},
-            proto::{Publisher, TOPIC_SUMMARY},
+            proto::{Publisher, TOPIC_SLOT, TOPIC_SUMMARY},
             rewind_log::{Recorder, Settings},
         },
         std::{
@@ -172,9 +309,18 @@ mod tests {
 
     /// Records what `publish` sends, a step at a time, then reads it all back.
     fn record(dir: &Path, publish: impl FnOnce(&Publisher, &mut dyn FnMut())) -> Refilled {
+        record_from(dir, 1_000_000, publish)
+    }
+
+    /// One run of the process recording into `dir` from `start`, then everything `dir` holds.
+    fn record_from(
+        dir: &Path,
+        start: u64,
+        publish: impl FnOnce(&Publisher, &mut dyn FnMut()),
+    ) -> Refilled {
         let log = Arc::new(RewindLog::open(dir).unwrap());
         let publisher = Arc::new(Publisher::new());
-        let now = Arc::new(AtomicU64::new(1_000_000));
+        let now = Arc::new(AtomicU64::new(start));
         let clock = now.clone();
         let mut recorder = Recorder::new(
             log,
@@ -202,8 +348,8 @@ mod tests {
     fn round_trip<T: serde::Serialize + DeserializeOwned>(key: &str, value: &T) -> T {
         let message = crate::proto::encode(TOPIC_SUMMARY, key, value);
         let line = format!("1 {}", message.text());
-        let (read_key, text) = split(&line).unwrap();
-        assert_eq!(read_key, key);
+        let (at_ms, read_key, text) = split(&line).unwrap();
+        assert_eq!((at_ms, read_key), (1, key));
         parse(text).unwrap()
     }
 
@@ -421,6 +567,222 @@ mod tests {
         assert_eq!(slots(&refilled.waterfalls), [10]);
         assert_eq!(slots(&refilled.turns), [8]);
         assert_eq!(slots(&refilled.fees), [10]);
+    }
+
+    #[test]
+    fn test_host_readings_are_binned_by_when_they_were_recorded() {
+        use crate::{host_history::SeriesKey, meters::Network};
+
+        let dir = tempfile::tempdir().unwrap();
+        let refilled = record(dir.path(), |publisher, step| {
+            for received_per_second in [100, 200, 300] {
+                let network = Network {
+                    received_per_second,
+                    sent_per_second: 0,
+                };
+                publisher.publish(TOPIC_SUMMARY, "network", &network);
+                step();
+            }
+            publisher.publish(TOPIC_SUMMARY, "host", &"not a host");
+        });
+        // The recorder's clock starts at a thousand seconds and moves a second a step.
+        let range = refilled
+            .host
+            .unwrap()
+            .range(&[SeriesKey::NetIn], 1_000_000, 1_010_000, 1);
+        assert_eq!(range.series[0].mean, [Some(200.0)]);
+        assert_eq!(range.series[0].max, [Some(300.0)]);
+        assert_eq!(range.held_from, Some(1_000_000));
+        assert_eq!(refilled.unread, 1);
+    }
+
+    #[test]
+    fn test_drops_recorded_by_two_runs_are_not_counted_from_one_to_the_other() {
+        use crate::host_history::SeriesKey;
+
+        let ingest = |total: u64| serde_json::json!({ "window_seconds": 60.0, "paths": [{ "port": 8001, "drops_total": total }] });
+        let dir = tempfile::tempdir().unwrap();
+        record_from(dir.path(), 1_000_000, |publisher, step| {
+            publisher.publish(TOPIC_SUMMARY, "ingest_paths", &ingest(30));
+            step();
+            publisher.publish(TOPIC_SUMMARY, "ingest_paths", &ingest(40));
+            step();
+        });
+        // The next run opens its segment before its meters have read a socket, and its first
+        // totals have no baseline taken off them yet.
+        let refilled = record_from(dir.path(), 1_100_000, |publisher, step| {
+            publisher.publish(TOPIC_SUMMARY, "ingest_paths", &ingest(5_000_050));
+            step();
+            publisher.publish(TOPIC_SUMMARY, "ingest_paths", &ingest(5_000_060));
+            step();
+        });
+        let host = refilled.host.unwrap();
+        let first = host.range(&[SeriesKey::UdpDrops], 1_000_000, 1_010_000, 1);
+        assert_eq!(first.series[0].mean, [Some(1.0)]);
+        // Ten dropped in the second run, and nothing of the time between the two.
+        let rest = host.range(&[SeriesKey::UdpDrops], 1_010_000, 1_110_000, 10);
+        let mut expected = vec![None; 10];
+        expected[9] = Some(1.0);
+        assert_eq!(rest.series[0].mean, expected);
+        assert_eq!(rest.series[0].max, {
+            let mut max = vec![None; 10];
+            max[9] = Some(10.0);
+            max
+        });
+    }
+
+    fn slot_entry(slot: Slot, level: crate::slots::SlotLevel, fees: Option<u64>) -> SlotEntry {
+        SlotEntry {
+            slot,
+            level,
+            mine: false,
+            block: fees.map(|total_fees| crate::slots::BlockDetail {
+                transactions: 100,
+                non_vote_transactions: 40,
+                failed_transactions: 1,
+                entries: 0,
+                block_cost: 1_000,
+                block_cost_limit: 60_000_000,
+                account_cost_limit: 12_000_000,
+                total_fees,
+                priority_fees: 0,
+                tips: None,
+                replay_micros: Some(8_000),
+            }),
+            duration_nanos: None,
+            time_millis: Some(1_000_000),
+            shreds: None,
+            replayed_millis: None,
+            reward: None,
+            left_out: None,
+        }
+    }
+
+    fn row(refilled: &Refilled, slot: Slot) -> crate::history::PackedSlot {
+        *refilled
+            .slots
+            .as_ref()
+            .expect("slots read")
+            .read_back
+            .history()
+            .get(slot)
+            .expect("slot held")
+    }
+
+    #[test]
+    fn test_each_slot_reads_back_as_its_last_line_left_it() {
+        use crate::{history::HAS_BLOCK, slots::SlotLevel};
+
+        let dir = tempfile::tempdir().unwrap();
+        let refilled = record(dir.path(), |publisher, step| {
+            publisher.publish(TOPIC_SUMMARY, "startup_time_nanos", &1u64);
+            publisher.publish_update(
+                TOPIC_SLOT,
+                "update",
+                10,
+                &slot_entry(10, SlotLevel::Incomplete, None),
+            );
+            step();
+            publisher.publish_update(
+                TOPIC_SLOT,
+                "update",
+                10,
+                &slot_entry(10, SlotLevel::Finalized, Some(500)),
+            );
+            publisher.publish_update(TOPIC_SLOT, "update", 11, &"not an entry");
+            step();
+        });
+        let ten = row(&refilled, 10);
+        assert_eq!((ten.level, ten.fees), (SlotLevel::Finalized as u8, 500));
+        assert_ne!(ten.flags & HAS_BLOCK, 0);
+        assert_eq!(ten.time_millis, 1_000_000);
+        assert_eq!(refilled.unread, 1);
+    }
+
+    #[test]
+    fn test_a_later_run_keeps_a_full_row_and_marks_what_it_replayed_catching_up() {
+        use crate::{history::CATCH_UP, slots::SlotLevel};
+
+        let dir = tempfile::tempdir().unwrap();
+        record_from(dir.path(), 1_000_000, |publisher, step| {
+            publisher.publish(TOPIC_SUMMARY, "startup_time_nanos", &1u64);
+            publisher.publish(TOPIC_SUMMARY, "caught_up_time_nanos", &1u64);
+            publisher.publish_update(
+                TOPIC_SLOT,
+                "update",
+                10,
+                &slot_entry(10, SlotLevel::Finalized, Some(500)),
+            );
+            step();
+        });
+        let refilled = record_from(dir.path(), 1_100_000, |publisher, step| {
+            publisher.publish(TOPIC_SUMMARY, "startup_time_nanos", &2u64);
+            publisher.publish(TOPIC_SUMMARY, "behind_cluster", &Some(50u64));
+            // The seam: the clock walk's line for a slot the first run held whole.
+            publisher.publish_update(
+                TOPIC_SLOT,
+                "update",
+                10,
+                &slot_entry(10, SlotLevel::Skipped, None),
+            );
+            publisher.publish_update(
+                TOPIC_SLOT,
+                "update",
+                11,
+                &slot_entry(11, SlotLevel::Finalized, Some(600)),
+            );
+            step();
+            publisher.publish(TOPIC_SUMMARY, "caught_up_time_nanos", &2u64);
+            publisher.publish_update(
+                TOPIC_SLOT,
+                "update",
+                12,
+                &slot_entry(12, SlotLevel::Finalized, Some(700)),
+            );
+            step();
+        });
+        assert_eq!(row(&refilled, 10).fees, 500);
+        assert_ne!(row(&refilled, 11).flags & CATCH_UP, 0);
+        assert_eq!(row(&refilled, 12).flags & CATCH_UP, 0);
+    }
+
+    #[test]
+    fn test_a_segment_opening_copy_takes_its_start_time_before_the_run_state() {
+        let summary = |key: &str, text: &str| format!("1 {PREFIX}{key}{VALUE}{text}}}");
+        let mut refilled = Refilled::default();
+        // As a large copy is written: the start time in the second of its blocks.
+        let mut opening = vec![
+            [
+                summary("behind_cluster", "0"),
+                summary("caught_up_time_nanos", "1"),
+            ]
+            .join("\n"),
+            summary("startup_time_nanos", "1"),
+        ];
+        refilled.apply_opening(&mut opening);
+        refilled.apply_block(&summary("behind_cluster", "5"), false);
+        let fill = refilled.slots.as_ref().unwrap();
+        assert!(fill.caught);
+        assert!(!fill.catching_up);
+    }
+
+    #[test]
+    fn test_a_run_that_starts_in_step_marks_nothing_as_catching_up() {
+        use crate::{history::CATCH_UP, slots::SlotLevel};
+
+        let dir = tempfile::tempdir().unwrap();
+        let refilled = record(dir.path(), |publisher, step| {
+            publisher.publish(TOPIC_SUMMARY, "startup_time_nanos", &1u64);
+            publisher.publish(TOPIC_SUMMARY, "behind_cluster", &Some(1u64));
+            publisher.publish_update(
+                TOPIC_SLOT,
+                "update",
+                10,
+                &slot_entry(10, SlotLevel::Finalized, Some(500)),
+            );
+            step();
+        });
+        assert_eq!(row(&refilled, 10).flags & CATCH_UP, 0);
     }
 
     #[test]

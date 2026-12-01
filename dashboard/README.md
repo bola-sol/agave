@@ -1,34 +1,47 @@
 # agave-dashboard
 
-A web dashboard served by `agave-validator` itself.
+A web dashboard for `agave-validator`, run as its own process on the validator's
+box and fed by the validator's event streams.
 
 ```bash
-agave-validator --dashboard-port 10999
+agave-validator --ledger <LEDGER> ...
+cargo build --release -p agave-dashboard --features agave-unstable-api --bin agave-dashboard
+agave-dashboard --ledger <LEDGER>
 ```
 
-Then open <http://127.0.0.1:10999>. There is nothing else to configure and no
-second process to run. The SPA is embedded in the validator binary, and the data
-comes from handles the validator already holds.
+Then open <http://127.0.0.1:10999>. The validator publishes only the streams its
+filter turns on, and starts with them all off unless `AGAVE_EVENTS` is exported.
+Once the validator is running, `agave-dashboard` replaces the filter through
+`<LEDGER>/admin.rpc` with one that turns on the streams it reads, so it needs
+write access to that socket. This replaces any filter set before, including one
+another subscriber relies on; `--no-event-filter` leaves the filter alone. The
+validator refuses the call until its start completes, so the supermajority wait
+is published only when `AGAVE_EVENTS` turns `node.supermajority_wait` on at
+start. `agave-dashboard` reads the queues under `<LEDGER>/events` and, until the
+validator's start progress events arrive, the start phase from its admin socket.
+When the validator restarts, the dashboard starts itself again and sets the
+filter again. If the validator runs with file capabilities, its queues need root
+to open. The SPA is embedded in the `agave-dashboard` binary.
 
 ## Exposing it
 
 The dashboard has no authentication and no TLS. It binds to `127.0.0.1` unless
-`--dashboard-bind-address` says otherwise, and everything below assumes you have
-decided to serve it to somebody else.
+`--bind-address` says otherwise, and everything below assumes you have decided to
+serve it to somebody else.
 
 ```bash
-agave-validator \
-  --dashboard-port 10999 \
-  --dashboard-allowed-host dashboard.example.com
+agave-dashboard --ledger <LEDGER> \
+  --port 10999 \
+  --allowed-host dashboard.example.com
 ```
 
-`--dashboard-allowed-host` lists the names the dashboard will answer to; repeat
+`--allowed-host` lists the names the dashboard will answer to; repeat
 the flag for each one. `localhost` and any IP literal are accepted without it, so
 `http://<your-ip>:10999` works out of the box. A **domain** has to be listed.
 
 A request whose `Host` is not on the list gets a **421** and the page does not
 load at all. That is the failure to expect when a proxy forwards a name the
-validator has not been told about, and the refused name is in the validator log.
+dashboard has not been told about, and the refused name is in its log.
 
 Behind Caddy:
 
@@ -40,6 +53,85 @@ dashboard.example.com {
 
 Caddy passes the original `Host` through and upgrades websockets on its own, so
 the domain in the site block is the name to allow, and nothing else is needed.
+
+### A hosted model for the Ask page
+
+```bash
+agave-dashboard --ledger <LEDGER> --ask-key-file /etc/agave-dashboard/anthropic.key
+```
+
+With `--ask-key-file`, the Ask page sends each question through the dashboard
+to Anthropic's API, and the tab shows in every browser. The key stays on the
+server, but the page is public: anyone who can open the dashboard can spend it
+by asking. Give the dashboard a key of its own, with a spend limit set in the
+Anthropic Console; that limit is the real stop. The file should be readable
+only by the dashboard's user, and the dashboard warns at start when it is not.
+
+The server writes the model's request itself: a fixed prompt, seven read tools,
+two final tools and at most 2,048 output tokens a reply, with the viewer's
+question, up to three earlier ones and the newest slot as the only text from
+the page. The model ends every question with the series, scope, window and
+operation it asks for, or a decline, and the page works the figure out as it
+does for Chrome's model. Nothing the model writes is shown.
+
+For a question about a cause or a past event ("why was our block slow?") the
+model may first read the records, in up to four rounds: slots of the history,
+slot figures over a span, our blocks with their turns and costs, our leader
+slots, the machine's readings, peers in gossip, and our unrewarded votes. What
+it reads only steers what it asks the page to draw, such as a window laid
+around one slot, which the charts mark. The server runs each read itself, keeps
+the conversation for 90 seconds, and hands the page what was read, which the
+answer's source line names. Every read returns numbers, flags, identity keys,
+country codes and client and version labels only; names, addresses, hashes,
+configuration and logs are never among them. These numbers go to Anthropic, and
+any viewer can fetch the same reads through `ask.tool`.
+
+The page names the model in a pill whose hover says the questions go to
+Anthropic, and each answer's source line says so too.
+
+Each viewer gets five questions at once, then one every two minutes, up to 60
+a day; a question counts once however many rounds of reads it takes. The whole
+dashboard stops at `--ask-daily-requests` (500) or `--ask-daily-tokens`
+(2,000,000) a UTC day, with tokens read from Anthropic's prompt cache counted at
+a twentieth, and the page then falls back to
+Chrome's model where the browser has one. The counts start again when the
+dashboard restarts. `--ask-model` picks the model (`claude-opus-5-5`). A key
+the API refuses turns the hosted model off until the next start.
+
+Behind a proxy every viewer arrives from `127.0.0.1`, so they share one
+viewer's limit unless the proxy names them. With Caddy:
+
+```caddy
+dashboard.example.com {
+	reverse_proxy 127.0.0.1:10999 {
+		header_up X-Dashboard-Client {client_ip}
+	}
+}
+```
+
+and `--ask-client-header X-Dashboard-Client`. The proxy must set the header,
+not add to one the viewer sent: the dashboard reads it only from a loopback
+peer, takes its last line and the last address in a list, and counts IPv6
+viewers by their /64.
+
+### Viewers' own keys
+
+```bash
+agave-dashboard --ledger <LEDGER> --ask-viewer-keys
+```
+
+With `--ask-viewer-keys`, the Ask card offers a viewer a place to give their own
+Anthropic key. Their browser then sends questions straight to Anthropic with it,
+billed to them; the dashboard's server never sees the key or the questions, and
+the owner's daily allowance does not apply. For a question about a cause the
+browser runs the model's reads through `ask.tool` and sends the results to
+Anthropic itself. A viewer's key comes before the
+owner's, which comes before Chrome's model. The key is kept for the browser
+session, or on the device when the viewer asks, and the card can forget it. The
+flag needs no `--ask-key-file`, and it adds `https://api.anthropic.com` to the
+page's `connect-src`, which stays `'self'` without it. A viewer who gives a key
+trusts whoever serves the page with it, which the card's note says. A key kept
+on a device is not used where the flag is off, and the card offers to forget it.
 
 ### What the server does on its own
 
@@ -54,14 +146,20 @@ the domain in the site block is the name to allow, and nothing else is needed.
   over its own cap gets a 503.
 - **Sends a content security policy** that permits no external code, styles,
   fonts or connections. Images are the one exception, because validator icons
-  come from URLs operators publish on chain, and those are limited to `https`.
+  come from URLs operators publish on chain, and those are limited to `https`;
+  `--ask-viewer-keys` adds Anthropic's API to the connections allowed.
 - **Bounds the work a caller can cause**: 8 KB request heads, 4 KB client
   messages, a 10s header timeout and a 15s write timeout.
+- **Takes Ask questions only from its own page**: `POST /ask` needs a
+  same-origin `Origin` and a JSON body of at most 8 KB, runs four at a time,
+  and answers 404 without `--ask-key-file`. A later post of a question names
+  its conversation by a token, and only the viewer who started it can go on
+  with it; the page never sends the model's turns or the reads' results.
 
 ### What it does not do
 
-- No authentication, no TLS, no rate limiting, no access log. Those belong in
-  the proxy.
+- No authentication, no TLS, no rate limiting beyond the Ask page's own, no
+  access log. Those belong in the proxy.
 - Validator icons are fetched by the viewer's browser from third-party hosts, so
   a viewer's IP address reaches whoever publishes those icons. That is inherent
   to displaying them.
@@ -74,11 +172,23 @@ the domain in the site block is the name to allow, and nothing else is needed.
   anyone who can reach it.
 - The Gossip page lists every node this validator hears in gossip, with its
   stake, client, gossip address, RPC port, start time and advertised snapshot
-  and lowest slots. Every node holds the same table, so none of it is private,
+  slots. Every node holds the same table, so none of it is private,
   but the page gathers it in one place.
 - The Cluster page totals the cluster's stake by client and by country, and
   names the leaders that skipped most this epoch. All of it is public on chain
   or in gossip.
+- The Ask page hands what a viewer types to the language model built into
+  their own browser, and shows only where the browser has one, unless the
+  dashboard was given a key for a hosted model (above). Without that key
+  neither the text nor the model's answer is sent to the dashboard or anywhere
+  else; the page then asks the dashboard for slot history, as the schedule does, and for
+  the host's readings, six hours at a time: CPU, load, memory, network, disk
+  and UDP drops. Where a figure is asked for, such as a total or when a series
+  was over a value, the page works it out from those readings beside the chart.
+  A request about our own blocks, or what we earned, is answered from the
+  Slots page's block list instead, this epoch, the last or a span of time, with
+  the Slots page's leader slot counts and the This epoch card's earnings line.
+  The request behind it answers anyone who can reach the page, two days back.
 - The machine card shows what is not on chain: the host's memory and the
   validator's share of it, its core count, load, CPU use, governor and swap,
   each disk's device name and fill, the absolute paths of the ledger, accounts
@@ -94,12 +204,16 @@ the domain in the site block is the name to allow, and nothing else is needed.
 ### What it costs the validator
 
 The expensive sampling only runs while at least one viewer is connected: on the
-collector, the cluster-wide validator list; on the meters, the `/proc` walks
-behind the host, thread and socket panels. With nobody watching, the collector
-does slot bookkeeping, the meters keep the clock, throughput, network counters
-and the totals lifted from metrics points, and little else runs. A viewer
-connecting finds the throughput and network charts whole; the host, thread and
-socket panels fill from that moment.
+collector, the cluster-wide validator list; on the meters, the walk over every
+thread behind the thread panel. With nobody watching, the collector does slot
+bookkeeping, and the meters keep the clock, throughput, network counters and
+the totals lifted from metrics points. They also read the host and the sockets
+once a second, viewer or not: everything INPUTS.md lists under the host but the
+threads, which includes a `statvfs` on each data path and a listing of the
+snapshot archives. That keeps the two days of host readings `host.range`
+answers from whole while the dashboard runs. A viewer connecting finds the
+throughput, network, host and socket figures current; the thread panel fills
+from that moment.
 
 What runs whatever the audience, beyond that: a metrics tap that observes the
 datapoints the validator already emits, a listing of the snapshot archive
@@ -122,24 +236,23 @@ skipped entirely on a validator whose index does not cover that program. See
 ## Architecture
 
 ```
-core/src/validator.rs ──► DashboardService
+agave-validator: event system ──► core publishers (replay, shred fetch, bank state,
+                                  start, node_events) ──► queues under <LEDGER>/events
+agave-dashboard: event_input ──► mirror (the validator's state rebuilt) ──► DashboardService
                             ├── server thread     (HTTP + websocket on one port)
                             ├── boot thread       (startup progress until the collector attaches)
                             ├── collector thread  (samples state at 5Hz, diffs, publishes)
-                            ├── meters thread     (once-a-second readings: TPS, host, network)
-                            └── info loader       (validator names, read once at attach)
+                            └── meters thread     (once-a-second readings: TPS, host, network)
 ```
 
-`context.rs` holds the handles the dashboard reads through. The validator binary
-starts the service before the snapshot download, so the page is up through the
-slowest part of a cold start, and builds the context from the `Validator` once
-`Validator::new` returns. `solana-core` itself changes in two places: the
-config gains two hooks (a list of extra bank notification senders, served by a
-relay thread that copies each of replay's notifications to them and to the
-RPC tracker, and a sender handed gossip and bank forks before the
-supermajority wait), and `Validator` makes three fields public: the block
-commitment cache, the leader schedule cache and the highest finalized
-certificate.
+The validator publishes the streams from `core/src/node_events` and the other
+event modules in `solana-core`; nothing of the dashboard is in it. `event_input.rs`
+subscribes to each stream and checks for new queues every two seconds, and
+`mirror.rs` rebuilds what the collector reads, so the same collector runs here as
+ran inside the validator. State a late subscriber needs is resent whole on a
+timer: vote accounts, schedules, rank maps and the slot history every five
+seconds, our blocks every ten, names every minute. `context.rs` and the `Direct`
+source still read a validator in process, for the tests.
 
 `collect.rs` samples five times a second but publishes only what changed, so an
 idle validator produces almost no websocket traffic. `proto.rs` defines the
@@ -154,7 +267,7 @@ The SPA lives in `frontend/`. Its `dist` directory is checked in so that a plain
 The page can pause, rewind and play back from there. In the browser, `ring.ts`
 keeps a copy of the store every thirty seconds and the messages since, per-slot
 ones whole and the rest thinned to about one a second, for fifteen minutes.
-With `--dashboard-history-dir <DIR>` the validator also records its feed there
+With `--history-dir <DIR>` the dashboard also records its feed there
 for two days: one file per ten minutes, each opening with the snapshot a joining
 page receives and going on with every message after it, packed into zstd blocks
 that `zstd -dc` reads. That is about 0.3 GB a day on mainnet, capped at 2 GiB,
@@ -162,8 +275,13 @@ and the files are deleted as they age out; nothing else in the directory is
 touched. The recorder listens as a page does, so the work done only while
 somebody watches runs all the time. A page reaches further back than its own
 fifteen minutes by fetching the blocks it needs, and restarts show as gaps.
-At startup the validator reads the recording back for our blocks, turns,
-waterfalls, costs and fee tables, so the Slots page keeps them across a restart.
+At startup the dashboard reads the recording back for our blocks, turns,
+waterfalls, costs and fee tables, so the Slots page keeps them across a restart,
+for every slot's row in the slot history, which the Schedule, its searches and
+the Ask page read, and for the host's readings, which `host.range` answers from;
+without the flag those begin again at each start. The notarized stake and the
+finalization path come from block footers and are not recorded, so the Cluster
+page's Notarized Stake and Fast Finalization still begin at the restart.
 Without the flag nothing is written and a page rewinds no further back than
 when it was opened. Replies to requests are not recorded, so schedule searches,
 the Gossip peer table and certificate lists and the Cluster charts are not
@@ -217,7 +335,9 @@ that `id` alone: `summary.ping`, `summary.displays` for the whole name table,
 for what this node's own certificates left out per validator, both rebuilt
 every five seconds while either is asked for and once a minute otherwise,
 `epoch.query` for a held epoch's schedule, `slot.range` for a run of slots
-out of the packed history, which holds an epoch, `slot.search` for a page of
+out of the packed history, which holds an epoch, `host.range` for up to three
+of the host's readings over a window, out of two days kept in ten-second
+bins, `slot.search` for a page of
 the turns in it that match a leader's name or key, a slot number, this
 validator or a condition on their slots or leaders, down or up from a given
 slot or time, `slot.summary` for the same matches summed up overall and by
@@ -231,8 +351,11 @@ only the leaders near the tip, `handoff.bin` for the settled leaders whose media
 delay falls in a range, from the figures each ten-second handoff summary keeps,
 `cluster.charts` for the Cluster page, gathered on the first ask and then
 every fifteen seconds only while it is being asked for, `rewind.range` for the
-recorded segments, and `rewind.read` for one recorded block, decoded off the
-async threads and two at a time.
+recorded segments, `rewind.read` for one recorded block, decoded off the
+async threads and two at a time, `ask.status` for whether a hosted model, or a viewer's own key,
+answers the Ask page, and which, and `ask.tool` for one of the reads a hosted model may ask for
+while answering, served only where Ask has a hosted model, numbers and identity keys only, and run
+off the async threads two at a time.
 
 A client that offers the `deflate` websocket subprotocol is sent every message
 of 512 bytes or more as a binary frame holding the zlib-deflated JSON, which the

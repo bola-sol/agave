@@ -4,6 +4,7 @@ pub use solana_perf::report_target_features;
 use {
     crate::{
         admin_rpc_post_init::{AdminRpcRequestMetadataPostInit, KeyUpdaterType, KeyUpdaters},
+        bank_state_events::{BankStateEvents, NodeFacts},
         banking_stage::{
             BankingStage, transaction_scheduler::scheduler_controller::SchedulerConfig,
         },
@@ -17,12 +18,17 @@ use {
             verify_blockstore_root_with_vote_history,
         },
         forwarding_stage::ForwardingClientConfig,
+        ledger_events::LedgerSlotObserver,
+        metric_events::forward::MetricForward,
+        node_events::{NodeEvents, reader::Reader},
         repair::{
             self, repair_handler::RepairHandlerType, serve_repair_service::ServeRepairService,
         },
         resource_limits::{ResourceLimitError, adjust_nofile_limit},
         sample_performance_service::SamplePerformanceService,
+        set_events::SetEvents,
         snapshot_packager_service::SnapshotPackagerService,
+        start_events::{StartProgressEvents, SupermajorityWaitEvents},
         stats_reporter_service::StatsReporterService,
         system_monitor_service::{
             SystemMonitorService, SystemMonitorStatsReportConfig, XdpNetworkConfigReport,
@@ -45,7 +51,7 @@ use {
     agave_xdp::transmitter::{Transmitter, TransmitterBuilder, XdpSender},
     anyhow::{Result, anyhow},
     arc_swap::ArcSwap,
-    crossbeam_channel::{Receiver, Sender, bounded, unbounded},
+    crossbeam_channel::{Receiver, bounded, unbounded},
     serde::{Deserialize, Serialize},
     solana_account::{ReadableAccount, WINCODE_CONFIG},
     solana_accounts_db::{
@@ -116,8 +122,7 @@ use {
     solana_rpc::{
         max_slots::MaxSlots,
         optimistically_confirmed_bank_tracker::{
-            BankNotificationSender, BankNotificationSenderConfig,
-            BankNotificationWithDependencyWork, OptimisticallyConfirmedBank,
+            BankNotificationSenderConfig, OptimisticallyConfirmedBank,
             OptimisticallyConfirmedBankTracker,
         },
         rpc::JsonRpcConfig,
@@ -144,7 +149,6 @@ use {
         snapshot_controller::SnapshotController,
         snapshot_utils,
         transaction_execution::TransactionStatusSender,
-        validated_block_finalization::ValidatedBlockFinalizationCert,
     },
     solana_send_transaction_service::send_transaction_service::Config as SendTransactionServiceConfig,
     solana_shred_version::compute_shred_version,
@@ -329,9 +333,6 @@ pub struct ValidatorLogConfig {
     pub logrotate_flag: Arc<AtomicBool>,
 }
 
-/// Gossip and bank forks, as sent before the supermajority wait.
-pub type GossipReady = (Arc<ClusterInfo>, Arc<RwLock<BankForks>>);
-
 pub struct ValidatorConfig {
     /// Log messages go to `stderr` if `None`
     pub log_config: Option<ValidatorLogConfig>,
@@ -419,11 +420,6 @@ pub struct ValidatorConfig {
     pub repair_handler_type: RepairHandlerType,
     // Thread niceness adjustment for snapshot packager service
     pub snapshot_packager_niceness_adj: i8,
-    /// Receive every bank notification replay sends, beside the RPC tracker.
-    pub extra_bank_notification_senders: Vec<BankNotificationSender>,
-    /// Handed gossip and bank forks before the supermajority wait, for a
-    /// reader that wants the wait's view of the cluster.
-    pub gossip_ready_sender: Option<Sender<GossipReady>>,
 }
 
 impl ValidatorConfig {
@@ -509,8 +505,6 @@ impl ValidatorConfig {
             delay_leader_block_for_pending_fork: true,
             repair_handler_type: RepairHandlerType::default(),
             snapshot_packager_niceness_adj: 0,
-            extra_bank_notification_senders: Vec::new(),
-            gossip_ready_sender: None,
         }
     }
 
@@ -733,9 +727,6 @@ pub struct Validator {
     pub cluster_info: Arc<ClusterInfo>,
     pub bank_forks: Arc<RwLock<BankForks>>,
     pub blockstore: Arc<Blockstore>,
-    pub block_commitment_cache: Arc<RwLock<BlockCommitmentCache>>,
-    pub leader_schedule_cache: Arc<LeaderScheduleCache>,
-    pub highest_finalized: Arc<RwLock<Option<ValidatedBlockFinalizationCert>>>,
     /// Keep the event directory alive even when no admin RPC metadata or event
     /// producers retain a handle yet.
     _event_system: EventSystem,
@@ -747,7 +738,10 @@ pub struct Validator {
     blockstore_metric_report_service: BlockstoreMetricReportService,
     accounts_background_service: AccountsBackgroundService,
     xdp_transmitter: Option<Transmitter>,
-    bank_notification_relay: Option<JoinHandle<()>>,
+    bank_state_events: BankStateEvents,
+    set_events: SetEvents,
+    node_events: NodeEvents,
+    start_progress_events: StartProgressEvents,
     // This runtime is used to run the client owned by SendTransactionService.
     // We don't wait for its JoinHandle here because ownership and shutdown
     // are managed elsewhere. This variable is intentionally unused.
@@ -807,6 +801,8 @@ impl Validator {
         xdp_transmit_setup: Option<XdpTransmitSetup>,
         exit: Arc<AtomicBool>,
     ) -> Result<Self> {
+        // First, as the system monitor reports the XDP setup once at its start.
+        MetricForward::install();
         #[cfg(debug_assertions)]
         const DEBUG_ASSERTION_STATUS: &str = "enabled";
         #[cfg(not(debug_assertions))]
@@ -973,6 +969,8 @@ impl Validator {
 
         let dependency_tracker = Arc::new(DependencyTracker::default());
 
+        // Loading the ledger starts here, before the event system can see it.
+        let loading_since = Instant::now();
         let (
             bank_forks,
             blockstore,
@@ -1007,6 +1005,23 @@ impl Validator {
         .map_err(ValidatorError::Other)?;
 
         let event_system = initialize_event_system(&blockstore)?;
+        let start_progress_events = StartProgressEvents::new(
+            &event_system,
+            start_progress.clone(),
+            loading_since,
+            exit.clone(),
+        )
+        .map_err(ValidatorError::Other)?;
+        // Before TVU starts, so the subscriber is attached when catch-up repairs its first burst.
+        blockstore.set_slot_observer(Box::new(
+            LedgerSlotObserver::new(&event_system).map_err(ValidatorError::Other)?,
+        ));
+        // Made before the wait, so a subscriber is there for its first check.
+        let mut supermajority_wait_events = config.wait_for_supermajority.and_then(|_| {
+            SupermajorityWaitEvents::new(&event_system)
+                .inspect_err(|err| warn!("{err}"))
+                .ok()
+        });
 
         let migration_status = bank_forks.read().unwrap().migration_status();
 
@@ -1454,41 +1469,6 @@ impl Validator {
             (None, None, None, None, None, None, None)
         };
 
-        // Replay reports on one channel. Where the config names other receivers,
-        // a relay copies each notification to them and to the RPC tracker.
-        let (bank_notification_sender, bank_notification_relay) =
-            if config.extra_bank_notification_senders.is_empty() {
-                (bank_notification_sender, None)
-            } else {
-                let (should_send_parents, dependency_tracker) = match &bank_notification_sender {
-                    Some(rpc) => (rpc.should_send_parents, rpc.dependency_tracker.clone()),
-                    // Geyser hears of banks only through the RPC tracker.
-                    None => (false, None),
-                };
-                let mut subscribers = config.extra_bank_notification_senders.clone();
-                subscribers.extend(bank_notification_sender.map(|rpc| rpc.sender));
-                let (sender, receiver) = unbounded::<BankNotificationWithDependencyWork>();
-                let relay = Builder::new()
-                    .name("solBankNotifRly".to_string())
-                    .spawn(move || {
-                        for notification in receiver {
-                            // A full receiver misses this one rather than hold up the rest.
-                            for subscriber in &subscribers {
-                                let _ = subscriber.try_send(notification.clone());
-                            }
-                        }
-                    })
-                    .unwrap();
-                (
-                    Some(BankNotificationSenderConfig {
-                        sender,
-                        should_send_parents,
-                        dependency_tracker,
-                    }),
-                    Some(relay),
-                )
-            };
-
         // CompletedDataSetsService feeds two independent sinks: RPC signatureSubscribe
         // notifications (which need rpc_subscriptions) and the geyser deshred-transaction notifier
         // (which does not). Spawn it whenever either sink wants it, kept out of the rpc_addrs block
@@ -1638,10 +1618,6 @@ impl Validator {
             )
         };
 
-        if let Some(sender) = &config.gossip_ready_sender {
-            let _ = sender.try_send((cluster_info.clone(), bank_forks.clone()));
-        }
-
         let waited_for_supermajority = wait_for_supermajority(
             config,
             Some(&mut process_blockstore),
@@ -1649,6 +1625,7 @@ impl Validator {
             &cluster_info,
             rpc_override_health_check,
             &start_progress,
+            supermajority_wait_events.as_mut(),
         )?;
 
         let blockstore_metric_report_service =
@@ -1685,6 +1662,7 @@ impl Validator {
         // small (but highly overprovisioned) number for performance and easier
         // debug if things go off the rails.
         let (optimistic_parent_sender, optimistic_parent_receiver) = bounded(100);
+        let (own_footer_sender, own_footer_receiver) = bounded(64);
 
         let banking_stage_sender_for_bcl = banking_tracer_channels.non_vote_sender.clone();
         let entry_notification_sender = entry_notifier_service
@@ -1709,6 +1687,7 @@ impl Validator {
             replay_highest_frozen: replay_highest_frozen.clone(),
             record_receiver_receiver,
             optimistic_parent_receiver: optimistic_parent_receiver.clone(),
+            own_footer_sender,
             highest_finalized: highest_finalized.clone(),
             banking_stage_sender: banking_stage_sender_for_bcl,
             sharable_banks: bank_forks.read().unwrap().sharable_banks(),
@@ -1829,6 +1808,7 @@ impl Validator {
                 leader_window_info_sender,
                 optimistic_parent_sender,
                 optimistic_parent_receiver,
+                own_footer_receiver,
                 replay_highest_frozen,
                 highest_parent_ready,
                 bank_forks_controller,
@@ -1844,6 +1824,7 @@ impl Validator {
                 highest_finalized: highest_finalized.clone(),
             },
             reward_aggregates_sender,
+            &event_system,
         )
         .map_err(ValidatorError::Other)?;
 
@@ -1942,6 +1923,47 @@ impl Validator {
             );
         }
 
+        let bank_state_events = BankStateEvents::new(
+            &event_system,
+            bank_forks.clone(),
+            leader_schedule_cache.clone(),
+            *vote_account,
+            NodeFacts {
+                cluster_info: cluster_info.clone(),
+                ledger_path: blockstore.ledger_path().clone(),
+                account_paths: config.account_paths.clone(),
+                snapshot_config: Some(config.snapshot_config.clone()),
+            },
+            exit.clone(),
+        )
+        .map_err(ValidatorError::Other)?;
+        let set_events = SetEvents::new(
+            &event_system,
+            cluster_info.clone(),
+            blockstore.clone(),
+            bank_forks.clone(),
+            leader_schedule_cache.clone(),
+            highest_finalized.clone(),
+            exit.clone(),
+        )
+        .map_err(ValidatorError::Other)?;
+        let node_events = NodeEvents::new(
+            &event_system,
+            Reader::new(
+                cluster_info.clone(),
+                bank_forks.clone(),
+                block_commitment_cache.clone(),
+                blockstore.clone(),
+                leader_schedule_cache.clone(),
+                *vote_account,
+                highest_finalized.clone(),
+                config.account_paths.clone(),
+                Some(config.snapshot_config.clone()),
+            ),
+            exit.clone(),
+        )
+        .map_err(|err| ValidatorError::Other(format!("Failed to start the node events: {err}")))?;
+
         *admin_rpc_service_post_init.write().unwrap() = Some(AdminRpcRequestMetadataPostInit {
             event_system: event_system.clone(),
             bank_forks: bank_forks.clone(),
@@ -1985,16 +2007,16 @@ impl Validator {
             cluster_info,
             bank_forks,
             blockstore,
-            block_commitment_cache,
-            leader_schedule_cache,
-            highest_finalized,
             _event_system: event_system,
             geyser_plugin_service,
             _contact_info_notifier: contact_info_notifier,
             blockstore_metric_report_service,
             accounts_background_service,
             xdp_transmitter,
-            bank_notification_relay,
+            bank_state_events,
+            set_events,
+            node_events,
+            start_progress_events,
             _tpu_client_next_runtime: tpu_client_next_runtime,
         })
     }
@@ -2163,9 +2185,12 @@ impl Validator {
         }
         self.tpu.join().expect("tpu");
         self.tvu.join().expect("tvu");
-        if let Some(relay) = self.bank_notification_relay {
-            relay.join().expect("bank_notification_relay");
-        }
+        self.bank_state_events.join().expect("bank_state_events");
+        self.set_events.join().expect("set_events");
+        self.node_events.join().expect("node_events");
+        self.start_progress_events
+            .join()
+            .expect("start_progress_events");
         if let Some(completed_data_sets_service) = self.completed_data_sets_service {
             completed_data_sets_service
                 .join()
@@ -3181,6 +3206,7 @@ fn wait_for_supermajority(
     cluster_info: &ClusterInfo,
     rpc_override_health_check: Arc<AtomicBool>,
     start_progress: &Arc<RwLock<ValidatorStartProgress>>,
+    mut wait_events: Option<&mut SupermajorityWaitEvents>,
 ) -> Result<bool, ValidatorError> {
     match config.wait_for_supermajority {
         None => Ok(false),
@@ -3224,6 +3250,9 @@ fn wait_for_supermajority(
 
                 let gossip_stake_percent =
                     get_stake_percent_in_gossip(&bank, cluster_info, logging);
+                if let Some(wait_events) = wait_events.as_deref_mut() {
+                    wait_events.publish(&bank, cluster_info, wait_for_supermajority_slot);
+                }
 
                 *start_progress.write().unwrap() =
                     ValidatorStartProgress::WaitingForSupermajority {
@@ -3818,6 +3847,41 @@ mod tests {
     }
 
     #[test]
+    fn test_the_wait_events_count_stake_as_the_wait_does() {
+        use solana_runtime::genesis_utils::{
+            ValidatorVoteKeypairs, create_genesis_config_with_vote_accounts,
+        };
+        let ours = ValidatorVoteKeypairs::new_rand();
+        let other = ValidatorVoteKeypairs::new_rand();
+        let cluster_info = ClusterInfo::new(
+            ContactInfo::new_localhost(&ours.node_keypair.pubkey(), timestamp()),
+            Arc::new(ours.node_keypair.insecure_clone()),
+            SocketAddrSpace::Unspecified,
+        );
+        let genesis = create_genesis_config_with_vote_accounts(
+            1_000_000_000,
+            &[&ours, &other],
+            vec![100_000_000, 300_000_000],
+        );
+        let bank = Bank::new_for_tests(&genesis.genesis_config);
+
+        let (nodes, online, total) = crate::start_events::wait_nodes(&bank, &cluster_info);
+        assert_eq!(nodes.len(), 2);
+        assert!(total > online && online > 0);
+        // The wait's own source: current stake summed per node from the vote accounts.
+        let mut expected: HashMap<Pubkey, u64> = HashMap::new();
+        for (stake, vote_account) in bank.vote_accounts().values() {
+            *expected.entry(*vote_account.node_pubkey()).or_default() += *stake;
+        }
+        for node in &nodes {
+            assert_eq!(Some(&node.activated_stake), expected.get(&node.identity));
+        }
+        assert_eq!(total, expected.values().sum::<u64>());
+        let percent = get_stake_percent_in_gossip(&bank, &cluster_info, false);
+        assert_eq!(percent, (online as f64 / total as f64 * 100.) as u64);
+    }
+
+    #[test]
     fn test_wait_for_supermajority() {
         agave_logger::setup();
         let node_keypair = Arc::new(Keypair::new());
@@ -3841,6 +3905,7 @@ mod tests {
                 &cluster_info,
                 rpc_override_health_check.clone(),
                 &start_progress,
+                None,
             )
             .unwrap()
         );
@@ -3855,6 +3920,7 @@ mod tests {
                 &cluster_info,
                 rpc_override_health_check.clone(),
                 &start_progress,
+                None,
             ),
             Err(ValidatorError::NotEnoughLedgerData(_, _)),
         ));
@@ -3874,6 +3940,7 @@ mod tests {
                 &cluster_info,
                 rpc_override_health_check.clone(),
                 &start_progress,
+                None,
             )
             .unwrap()
         );
@@ -3889,6 +3956,7 @@ mod tests {
                 &cluster_info,
                 rpc_override_health_check,
                 &start_progress,
+                None,
             ),
             Err(ValidatorError::BankHashMismatch(_, _)),
         ));

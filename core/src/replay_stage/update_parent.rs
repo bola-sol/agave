@@ -7,11 +7,13 @@ use {
             DeadSlotLogLevel, DeadSlotNotifications, mark_hard_dead_slot,
             mark_hard_dead_slot_notifications, send_invalid_bank,
         },
+        events::SlotEvent,
     },
     crate::{
         consensus::progress_map::{DeadSlotReason, ProgressMap},
         repair::cluster_slot_state_verifier::{DuplicateSlotsToRepair, PurgeRepairSlotCounter},
     },
+    agave_event_system::publisher::Publisher,
     agave_votor_messages::migration::MigrationStatus,
     solana_clock::Slot,
     solana_entry::block_component::VersionedUpdateParent,
@@ -124,6 +126,7 @@ fn try_restart_slot_from_update_parent(
     migration_status: &MigrationStatus,
     source: &str,
     entry_notification_sender: Option<&EntryNotifierSender>,
+    slot_event_publisher: &mut Publisher<SlotEvent>,
 ) -> bool {
     if !migration_status.should_allow_block_markers(slot) {
         return false;
@@ -192,7 +195,13 @@ fn try_restart_slot_from_update_parent(
         send_invalid_bank(&bank, replay_vote_sender);
         bank.bank_id()
     });
-    ReplayStage::clear_slots([slot], bank_forks, progress, async_verification_freelist);
+    ReplayStage::clear_slots(
+        [slot],
+        bank_forks,
+        progress,
+        async_verification_freelist,
+        slot_event_publisher,
+    );
     if let Some(cleared_bank_id) = cleared_bank_id {
         let update_parent = UpdateParentInfo::from_slot_meta(slot, &slot_meta)
             .expect("UpdateParent metadata must include a parent slot");
@@ -226,6 +235,7 @@ pub(super) fn process_soft_dead_slots(
     replay_vote_sender: &ReplayVoteSender,
     migration_status: &MigrationStatus,
     entry_notification_sender: Option<&EntryNotifierSender>,
+    slot_event_publisher: &mut Publisher<SlotEvent>,
 ) {
     let soft_dead_slots = progress
         .iter()
@@ -267,6 +277,7 @@ pub(super) fn process_soft_dead_slots(
                 migration_status,
                 "soft-dead scan",
                 entry_notification_sender,
+                slot_event_publisher,
             );
             continue;
         }
@@ -304,6 +315,7 @@ pub(super) fn process_soft_dead_slots(
 /// Handles UpdateParent signals by clearing slot state so replay restarts from
 /// the new parent. Skips live own-leader banks, slots replay has not started,
 /// and slots that already replayed past the UpdateParent marker.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_update_parent_interrupts(
     my_pubkey: &Pubkey,
     blockstore: &Blockstore,
@@ -314,6 +326,7 @@ pub(super) fn handle_update_parent_interrupts(
     replay_vote_sender: &ReplayVoteSender,
     migration_status: &MigrationStatus,
     entry_notification_sender: Option<&EntryNotifierSender>,
+    slot_event_publisher: &mut Publisher<SlotEvent>,
 ) {
     while let Ok(signal) = update_parent_receiver.try_recv() {
         try_restart_slot_from_update_parent(
@@ -327,6 +340,7 @@ pub(super) fn handle_update_parent_interrupts(
             migration_status,
             "UpdateParent signal",
             entry_notification_sender,
+            slot_event_publisher,
         );
     }
 }
@@ -345,6 +359,7 @@ pub(super) fn handle_abandoned_bank(
     duplicate_slots_to_repair: &mut DuplicateSlotsToRepair,
     purge_repair_slot_counter: &mut PurgeRepairSlotCounter,
     tbft_structs: Option<&mut TowerBFTStructures>,
+    slot_event_publisher: &mut Publisher<SlotEvent>,
 ) {
     bank.clear_accounts_lt_hash_async_progress_is_at_end();
     // Handle UpdateParent marker during fast leader handover. The leader
@@ -399,6 +414,11 @@ pub(super) fn handle_abandoned_bank(
             progress,
             &mut dead_slot_context,
         );
+        let _ = slot_event_publisher.publish(&SlotEvent::execution_finished(
+            bank_slot,
+            bank.bank_id(),
+            false,
+        ));
         return;
     }
 
@@ -411,6 +431,7 @@ pub(super) fn handle_abandoned_bank(
         bank_forks,
         progress,
         async_verification_freelist,
+        slot_event_publisher,
     );
     notify_entry_update_parent(
         process_active_banks_context

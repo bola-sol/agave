@@ -1,6 +1,6 @@
 //! Validator display names from on-chain `ValidatorInfo` config accounts,
 //! found by owner through the secondary index and kept current from each
-//! slot's writes. Without the index the dashboard shows pubkeys.
+//! slot's writes. Without the index no names are read.
 
 use {
     serde::{Deserialize, Serialize},
@@ -16,10 +16,10 @@ use {
     },
 };
 
-const VALIDATOR_INFO_PROGRAM: Pubkey =
+pub const VALIDATOR_INFO_PROGRAM: Pubkey =
     Pubkey::from_str_const("Va1idator1nfo111111111111111111111111111111");
 
-const MAX_VALIDATOR_INFO_LEN: usize = 576 + 1 + (32 + 1) * 2;
+pub const MAX_VALIDATOR_INFO_LEN: usize = 576 + 1 + (32 + 1) * 2;
 
 /// The account also carries a website, description and keybase name, which nothing displays.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -45,6 +45,26 @@ pub struct ValidatorInfoCache {
 }
 
 impl ValidatorInfoCache {
+    /// Every entry, with the newest slot any was read at.
+    pub fn entries(&self) -> (Slot, Vec<(Pubkey, ValidatorInfo)>) {
+        let slot = self
+            .by_identity
+            .values()
+            .map(|(slot, _)| *slot)
+            .max()
+            .unwrap_or_default();
+        let entries = self
+            .by_identity
+            .iter()
+            .map(|(identity, (_, info))| (*identity, info.clone()))
+            .collect();
+        (slot, entries)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_identity.is_empty()
+    }
+
     pub fn get(&self, identity: &Pubkey) -> Option<&ValidatorInfo> {
         self.by_identity.get(identity).map(|(_, info)| info)
     }
@@ -70,7 +90,7 @@ impl ValidatorInfoCache {
             match serde_json::to_string(&self.displays()) {
                 Ok(json) => Arc::from(json),
                 Err(err) => {
-                    log::error!("dashboard: failed to encode the display table: {err}");
+                    log::error!("node events: failed to encode the display table: {err}");
                     Arc::from("null")
                 }
             }
@@ -124,8 +144,8 @@ pub fn scan_all(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
     // validator, which takes hours and cannot be interrupted.
     if !bank.account_indexes_include_key(&config_id) {
         log::info!(
-            "dashboard: the config program is excluded from the account index, so validator names \
-             are unavailable and the dashboard will show pubkeys"
+            "node events: the config program is excluded from the account index, so validator \
+             names are unavailable"
         );
         return Vec::new();
     }
@@ -137,7 +157,7 @@ pub fn scan_all(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
     ) {
         Ok(accounts) => accounts,
         Err(err) => {
-            log::warn!("dashboard: could not read validator info accounts: {err}");
+            log::warn!("node events: could not read validator info accounts: {err}");
             return Vec::new();
         }
     };
@@ -146,9 +166,9 @@ pub fn scan_all(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
     // index never built answers none rather than failing.
     if accounts.is_empty() {
         log::info!(
-            "dashboard: found no validator info accounts. Start the validator with \
-             --account-index program-id --account-index-include-key {config_id} to show validator \
-             names instead of pubkeys"
+            "node events: found no validator info accounts. Start the validator with \
+             --account-index program-id --account-index-include-key {config_id} to read validator \
+             names"
         );
     }
 
@@ -158,7 +178,7 @@ pub fn scan_all(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
         .collect()
 }
 
-fn parse(data: &[u8]) -> Option<(Pubkey, ValidatorInfo)> {
+pub fn parse(data: &[u8]) -> Option<(Pubkey, ValidatorInfo)> {
     if data.len() > MAX_VALIDATOR_INFO_LEN {
         return None;
     }
@@ -199,7 +219,7 @@ pub(crate) fn info_account(identity: Pubkey, json: &str) -> solana_account::Acco
 
 #[cfg(test)]
 mod tests {
-    use {super::*, crate::fixture::fixture};
+    use {super::*, crate::fixture::fixture, std::sync::Arc};
 
     #[test]
     fn test_the_slot_sweep_finds_info_written_in_that_slot() {
@@ -270,6 +290,25 @@ mod tests {
             cache.get(&identity).and_then(|info| info.name.as_deref()),
             Some("Lantern")
         );
+    }
+
+    #[test]
+    fn test_entries_hand_back_every_name_at_the_newest_slot() {
+        let mut cache = ValidatorInfoCache::default();
+        assert_eq!(cache.entries(), (0, Vec::new()));
+        let (first, second) = (Pubkey::new_unique(), Pubkey::new_unique());
+        let named = |name: &str| ValidatorInfo {
+            name: Some(name.into()),
+            icon_url: None,
+        };
+        cache.merge(4, vec![(first, named("Lantern"))]);
+        cache.merge(9, vec![(second, named("Other"))]);
+        let (slot, mut entries) = cache.entries();
+        entries.sort_by_key(|(identity, _)| *identity);
+        let mut expected = vec![(first, named("Lantern")), (second, named("Other"))];
+        expected.sort_by_key(|(identity, _)| *identity);
+        assert_eq!(slot, 9);
+        assert_eq!(entries, expected);
     }
 
     #[test]

@@ -4,8 +4,11 @@
 
 use {
     crate::{
+        ask::{self, Ask, client_of},
+        ask_tools::{self, Records},
         collect::{EpochInfo, Replies},
         history::SlotHistory,
+        host_history::{HostHistory, MAX_SERIES as MAX_HOST_SERIES, SeriesKey},
         proto::{
             DEFLATE_PROTOCOL, Frame, Message, Publisher, Request, coalesce, encode_json_with_id,
             encode_with_id,
@@ -43,6 +46,7 @@ use {
 };
 
 const WEBSOCKET_PATH: &str = "/websocket";
+const ASK_PATH: &str = "/ask";
 
 /// One search at a time across every connection, since each can read the whole history.
 static SEARCHES: Semaphore = Semaphore::const_new(1);
@@ -52,6 +56,15 @@ static READS: Semaphore = Semaphore::const_new(2);
 
 /// Long messages are deflated on the blocking pool, one at a time across every connection.
 static DEFLATES: Semaphore = Semaphore::const_new(1);
+
+/// Four hosted-model calls at a time across every connection; each waits seconds on the provider.
+static ASKS: Semaphore = Semaphore::const_new(4);
+
+/// Two record reads for a hosted model at a time across every connection, on the blocking pool.
+pub(crate) static ASK_TOOLS: Semaphore = Semaphore::const_new(2);
+
+/// A question and three earlier ones with how they were read, in three-byte characters.
+const MAX_ASK_BODY: usize = 8192;
 
 /// A millisecond or two of deflate; a shorter message is deflated as it is sent.
 const DEFLATE_AHEAD_FROM: usize = 64 * 1024;
@@ -126,6 +139,11 @@ pub struct Handles {
     pub replies: Arc<Replies>,
     /// Only when the feed is recorded.
     pub rewind: Option<Arc<RewindLog>>,
+    pub host: Arc<RwLock<HostHistory>>,
+    /// Only when the owner gave a key for a hosted model.
+    pub ask: Option<Arc<Ask>>,
+    /// The page may call Anthropic with a key the viewer gives.
+    pub viewer_keys: bool,
 }
 
 pub async fn serve(listener: TcpListener, handles: Handles, allowed_hosts: Arc<[String]>) {
@@ -171,7 +189,7 @@ async fn handle(
     // same-origin with the dashboard.
     if !host_is_allowed(&head, allowed_hosts) {
         log::debug!(
-            "dashboard: refusing host {:?}; add it with --dashboard-allowed-host",
+            "dashboard: refusing host {:?}; add it with --allowed-host",
             for_logging(header(&head, "host").unwrap_or("(absent)"))
         );
         return refuse(socket, head_len, 421, b"unrecognised host").await;
@@ -198,7 +216,13 @@ async fn handle(
         // Closing with unread data sends RST rather than FIN, which truncates the response.
         let mut consumed = vec![0u8; head_len];
         socket.read_exact(&mut consumed).await?;
-        serve_http(socket, &head)
+        if head.starts_with("POST ") && request_path(&head) == ASK_PATH {
+            let peer = socket.peer_addr()?.ip();
+            return serve_ask(socket, &head, &consumed, peer, handles)
+                .await
+                .map_err(ConnectionError::from);
+        }
+        serve_http(socket, &head, handles.viewer_keys)
             .await
             .map_err(ConnectionError::from)
     }
@@ -312,7 +336,7 @@ fn request_path(head: &str) -> &str {
         .unwrap_or("/")
 }
 
-async fn serve_http(mut socket: TcpStream, head: &str) -> io::Result<()> {
+async fn serve_http(mut socket: TcpStream, head: &str, viewer_keys: bool) -> io::Result<()> {
     let path = request_path(head);
     let is_read = head.starts_with("GET ") || head.starts_with("HEAD ");
 
@@ -354,8 +378,108 @@ async fn serve_http(mut socket: TcpStream, head: &str) -> io::Result<()> {
             }
         };
 
-    let response = response_head(status, content_type, body.len(), immutable, coding);
+    let policy = if viewer_keys {
+        VIEWER_KEY_HEADERS
+    } else {
+        SECURITY_HEADERS
+    };
+    let response = response_head_with(status, content_type, body.len(), immutable, coding, policy);
     write_and_close(&mut socket, response.as_bytes(), body).await
+}
+
+/// A question for the hosted model. Only a same-origin JSON post is read, so another site's page
+/// cannot spend the owner's key through a viewer's browser.
+async fn serve_ask(
+    mut socket: TcpStream,
+    head: &str,
+    consumed: &[u8],
+    peer: IpAddr,
+    handles: Handles,
+) -> io::Result<()> {
+    let (status, body) = ask_reply(&mut socket, head, consumed, peer, &handles).await?;
+    let body = body.to_string();
+    let response = response_head(status, "application/json", body.len(), false, "");
+    write_and_close(&mut socket, response.as_bytes(), body.as_bytes()).await
+}
+
+async fn ask_reply(
+    socket: &mut TcpStream,
+    head: &str,
+    consumed: &[u8],
+    peer: IpAddr,
+    handles: &Handles,
+) -> io::Result<ask::Reply> {
+    let Some(length) = header(head, "content-length").and_then(|value| value.parse::<usize>().ok())
+    else {
+        return Ok(ask::refusal(400, "bad_request"));
+    };
+    if length > MAX_ASK_BODY {
+        return Ok(ask::refusal(413, "too_large"));
+    }
+    // The peek holds the head and whatever of the body came with it, as bytes.
+    let Some(at) = consumed.windows(4).position(|four| four == b"\r\n\r\n") else {
+        return Ok(ask::refusal(400, "bad_request"));
+    };
+    let start = consumed.get(at.saturating_add(4)..).unwrap_or_default();
+    if start.len() > length {
+        return Ok(ask::refusal(400, "bad_request"));
+    }
+    // Read whole before any refusal, so the reply is not cut short by a reset.
+    let mut body = start.to_vec();
+    body.resize(length, 0);
+    timeout(REQUEST_TIMEOUT, socket.read_exact(&mut body[start.len()..]))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ask body"))??;
+    let Some(ask) = handles.ask.clone() else {
+        return Ok(ask::refusal(404, "off"));
+    };
+    if header(head, "origin").is_none() || !origin_is_allowed(head) {
+        return Ok(ask::refusal(403, "origin"));
+    }
+    let json = header(head, "content-type").is_some_and(|value| {
+        value
+            .split(';')
+            .next()
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+    });
+    if !json {
+        return Ok(ask::refusal(400, "bad_request"));
+    }
+    // Taken after the body, so a post that never sends one holds no call.
+    let Ok(_permit) = ASKS.try_acquire() else {
+        return Ok(ask::refusal(503, "busy"));
+    };
+    let client = client_of(
+        peer,
+        ask.client_header().and_then(|name| last_header(head, name)),
+    );
+    Ok(ask.answer(client, &body, timestamp(), handles).await)
+}
+
+impl ask::Reads for Handles {
+    fn read(
+        &self,
+        name: String,
+        input: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = serde_json::Value> + Send>> {
+        let handles = self.clone();
+        Box::pin(async move { run_tool(name, input, &handles).await })
+    }
+
+    fn newest_slot(&self) -> Option<Slot> {
+        self.history.read().ok().map(|history| history.newest())
+    }
+}
+
+/// The last line of a header sent more than once: the one a proxy in front added.
+fn last_header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+        .last()
+        .map(|(_, value)| value.trim())
 }
 
 /// Embedded assets are written from the binary, not copied.
@@ -403,23 +527,35 @@ fn accepts_gzip(head: &str) -> bool {
     })
 }
 
+/// The security headers with `connect-src` set to `$connect`.
+macro_rules! security_headers {
+    ($connect:literal) => {
+        concat!(
+            "content-security-policy:",
+            " default-src 'none';",
+            " script-src 'self' 'unsafe-inline';",
+            " style-src 'self' 'unsafe-inline';",
+            " img-src 'self' data: https:;",
+            " manifest-src 'self';",
+            " connect-src ",
+            $connect,
+            ";",
+            " font-src 'self';",
+            " base-uri 'none';",
+            " form-action 'none';",
+            " frame-ancestors 'self'\r\n",
+            "x-content-type-options: nosniff\r\n",
+            "referrer-policy: no-referrer\r\n",
+        )
+    };
+}
+
 /// Sent with every response. `img-src` allows https for validator icons; `manifest-src` lets a
 /// phone install the page; the inline script and style are index.html's theme stamp and splash.
-const SECURITY_HEADERS: &str = concat!(
-    "content-security-policy:",
-    " default-src 'none';",
-    " script-src 'self' 'unsafe-inline';",
-    " style-src 'self' 'unsafe-inline';",
-    " img-src 'self' data: https:;",
-    " manifest-src 'self';",
-    " connect-src 'self';",
-    " font-src 'self';",
-    " base-uri 'none';",
-    " form-action 'none';",
-    " frame-ancestors 'self'\r\n",
-    "x-content-type-options: nosniff\r\n",
-    "referrer-policy: no-referrer\r\n",
-);
+const SECURITY_HEADERS: &str = security_headers!("'self'");
+
+/// With `--ask-viewer-keys`, the page may also call Anthropic itself with a key the viewer gives.
+const VIEWER_KEY_HEADERS: &str = security_headers!("'self' https://api.anthropic.com");
 
 /// `coding` holds the content-encoding and vary lines, empty for a body with one form.
 fn response_head(
@@ -429,11 +565,34 @@ fn response_head(
     immutable: bool,
     coding: &str,
 ) -> String {
+    response_head_with(
+        status,
+        content_type,
+        len,
+        immutable,
+        coding,
+        SECURITY_HEADERS,
+    )
+}
+
+/// As `response_head`, with `policy` in place of the usual security headers.
+fn response_head_with(
+    status: u16,
+    content_type: &str,
+    len: usize,
+    immutable: bool,
+    coding: &str,
+    policy: &str,
+) -> String {
     let reason = match status {
+        400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Payload Too Large",
         421 => "Misdirected Request",
+        429 => "Too Many Requests",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "OK",
     };
@@ -444,7 +603,7 @@ fn response_head(
     };
     format!(
         "HTTP/1.1 {status} {reason}\r\ncontent-type: {content_type}\r\ncontent-length: \
-         {len}\r\ncache-control: {cache}\r\n{coding}{SECURITY_HEADERS}connection: close\r\n\r\n"
+         {len}\r\ncache-control: {cache}\r\n{coding}{policy}connection: close\r\n\r\n"
     )
 }
 
@@ -642,6 +801,8 @@ async fn serve_websocket(
             Some(answer_search(scan, id, params, &handles).await)
         } else if let Some((id, params)) = read_request(&incoming) {
             Some(answer_read(id, params, &handles).await)
+        } else if let Some((id, params)) = tool_request(&incoming) {
+            Some(answer_tool(id, params, &handles).await)
         } else {
             respond(&incoming, &handles)
         };
@@ -730,6 +891,19 @@ struct HandoffBinParams {
     from: Option<i32>,
     /// Exclusive; none for no upper bound.
     to: Option<i32>,
+}
+
+/// The refusal below names the most series in words.
+const _: () = assert!(MAX_HOST_SERIES == 3);
+
+#[derive(serde::Deserialize)]
+struct HostRangeParams {
+    /// A name outside the history's own fails the request as a whole.
+    series: Vec<SeriesKey>,
+    /// In unix milliseconds; a window over two days keeps its newest end rather than being refused.
+    from: u64,
+    to: u64,
+    points: usize,
 }
 
 #[derive(serde::Deserialize)]
@@ -834,6 +1008,66 @@ async fn answer_search(
 }
 
 #[derive(serde::Deserialize)]
+struct ToolParams {
+    name: String,
+    #[serde(default)]
+    input: serde_json::Value,
+}
+
+/// A request to run one of a hosted model's read tools, with its parameters if they parse.
+fn tool_request(payload: &[u8]) -> Option<(Option<u64>, Option<ToolParams>)> {
+    let request: Request = serde_json::from_slice(payload).ok()?;
+    ((request.topic.as_str(), request.key.as_str()) == ("ask", "tool"))
+        .then(|| (request.id, serde_json::from_value(request.params).ok()))
+}
+
+/// One tool's result for a page asking on a viewer's key. Served only where Ask can use a hosted
+/// model, since it is the model the result is for.
+async fn answer_tool(id: Option<u64>, params: Option<ToolParams>, handles: &Handles) -> Message {
+    let reply = |value: &serde_json::Value| encode_with_id("ask", "tool", id, value);
+    if handles.ask.is_none() && !handles.viewer_keys {
+        return reply(&serde_json::json!({ "error": "ask is off" }));
+    }
+    let Some(params) = params else {
+        return reply(&serde_json::json!({ "error": "a tool needs a name and an input" }));
+    };
+    reply(&run_tool(params.name, params.input, handles).await)
+}
+
+/// `{"result": ...}` or `{"error": ...}`, run on the blocking pool two at a time.
+pub(crate) async fn run_tool(
+    name: String,
+    input: serde_json::Value,
+    handles: &Handles,
+) -> serde_json::Value {
+    let Ok(_permit) = ASK_TOOLS.acquire().await else {
+        return serde_json::json!({ "error": "busy" });
+    };
+    let Handles {
+        history,
+        epochs,
+        replies,
+        host,
+        ..
+    } = handles.clone();
+    let ran = spawn_blocking(move || {
+        let records = Records {
+            history: &history,
+            epochs: &epochs,
+            replies: &replies,
+            host: &host,
+        };
+        ask_tools::run(&name, &input, &records, timestamp())
+    })
+    .await;
+    match ran {
+        Ok(Ok(result)) => serde_json::json!({ "result": result }),
+        Ok(Err(error)) => serde_json::json!({ "error": error }),
+        Err(_) => serde_json::json!({ "error": "busy" }),
+    }
+}
+
+#[derive(serde::Deserialize)]
 struct RewindReadParams {
     segment: u64,
     block: usize,
@@ -931,6 +1165,7 @@ fn answer(
         info_cache,
         epochs,
         replies,
+        host,
         ..
     } = handles;
     Ok(match (topic, key) {
@@ -1006,12 +1241,40 @@ fn answer(
             let leaders = replies.handoff_leaders_between(params.from, params.to);
             encode_with_id("handoff", "bin", id, &leaders)
         }
+        ("ask", "status") => {
+            let model = handles.ask.as_ref().and_then(|ask| ask.model());
+            encode_with_id(
+                "ask",
+                "status",
+                id,
+                &serde_json::json!({
+                    "hosted": model.is_some(),
+                    "model": model,
+                    "viewer_keys": handles.viewer_keys,
+                }),
+            )
+        }
         ("rewind", "range") => {
             let reply = match &handles.rewind {
                 Some(log) => serde_json::json!({ "enabled": true, "segments": log.range() }),
                 None => serde_json::json!({ "enabled": false }),
             };
             encode_with_id("rewind", "range", id, &reply)
+        }
+        ("host", "range") => {
+            let params: HostRangeParams = serde_json::from_value(params)
+                .map_err(|_| "range needs series the host keeps, a from, a to and points")?;
+            if params.series.is_empty() || params.series.len() > MAX_HOST_SERIES {
+                return Err("range needs one to three series");
+            }
+            if params.from >= params.to {
+                return Err("range needs a from before its to");
+            }
+            let range = match host.read() {
+                Ok(host) => host.range(&params.series, params.from, params.to, params.points),
+                Err(_) => return Ok(encode_with_id("host", "range", id, &())),
+            };
+            encode_with_id("host", "range", id, &range)
         }
         ("slot", "range") => {
             // A client waiting on an id cannot tell silence from slowness.
@@ -1039,6 +1302,8 @@ mod tests {
     use {
         super::*,
         crate::{
+            host_history::HostReading,
+            meters::Network,
             proto::{DEFLATE_FROM, TOPIC_SLOT},
             search::LeaderTraits,
         },
@@ -1056,6 +1321,9 @@ mod tests {
             epochs: Arc::default(),
             replies: Arc::default(),
             rewind: None,
+            host: Arc::default(),
+            ask: None,
+            viewer_keys: false,
         }
     }
 
@@ -1071,6 +1339,35 @@ mod tests {
             block_cost_limit: 60_000_000,
             account_cost_limit: 12_000_000,
         }
+    }
+
+    #[tokio::test]
+    async fn test_ask_tool_is_served_only_where_ask_has_a_hosted_model() {
+        let request = br#"{"topic":"ask","key":"tool","id":7,"params":{"name":"slots","input":{"first_slot":3,"count":2}}}"#;
+        let (id, params) = tool_request(request).unwrap();
+        let off = answer_tool(id, params, &handles()).await;
+        assert!(off.contains(r#""id":7"#), "{off}");
+        assert!(off.contains("ask is off"), "{off}");
+
+        let open = Handles {
+            viewer_keys: true,
+            ..handles()
+        };
+        let (id, params) = tool_request(request).unwrap();
+        let served = answer_tool(id, params, &open).await;
+        assert!(served.contains(r#""result""#), "{served}");
+        assert!(served.contains(r#""not_held""#), "{served}");
+        let (id, params) = tool_request(
+            br#"{"topic":"ask","key":"tool","id":8,"params":{"name":"shell","input":{}}}"#,
+        )
+        .unwrap();
+        let refused = answer_tool(id, params, &open).await;
+        assert!(refused.contains("no such tool"), "{refused}");
+        let (id, params) =
+            tool_request(br#"{"topic":"ask","key":"tool","id":9,"params":{}}"#).unwrap();
+        assert!(params.is_none());
+        let bad = answer_tool(id, params, &open).await;
+        assert!(bad.contains("a tool needs a name and an input"), "{bad}");
     }
 
     #[test]
@@ -1103,6 +1400,86 @@ mod tests {
         .unwrap();
         assert!(reply.contains(r#""id":12"#), "{reply}");
         assert!(reply.contains(r#""value":null"#), "{reply}");
+    }
+
+    /// A history with the cpu half busy and a megabyte a second in, a minute from `at`.
+    fn host_handles(at: u64) -> Handles {
+        let mut history = HostHistory::new();
+        for second in 0..60u64 {
+            let at = at.saturating_add(second.saturating_mul(1000));
+            history.note_host(
+                at,
+                &HostReading {
+                    cpu: Some(0.5),
+                    ..HostReading::default()
+                },
+            );
+            history.note_network(
+                at,
+                &Network {
+                    received_per_second: 1_000_000,
+                    sent_per_second: 0,
+                },
+            );
+        }
+        Handles {
+            host: Arc::new(RwLock::new(history)),
+            ..handles()
+        }
+    }
+
+    #[test]
+    fn test_a_host_range_answers_each_series_over_the_window() {
+        const AT: u64 = 1_764_000_000_000;
+        let request = format!(
+            r#"{{"topic":"host","key":"range","id":21,"params":{{"series":["net_in","cpu"],"from":{AT},"to":{},"points":3}}}}"#,
+            AT.saturating_add(60_000)
+        );
+        let reply = respond(request.as_bytes(), &host_handles(AT)).unwrap();
+        assert!(reply.contains(r#""id":21"#), "{reply}");
+        assert!(reply.contains(&format!(r#""from":{AT}"#)), "{reply}");
+        assert!(reply.contains(r#""step_ms":20000"#), "{reply}");
+        assert!(reply.contains(&format!(r#""held_from":{AT}"#)), "{reply}");
+        assert!(
+            reply.contains(r#"{"key":"net_in","mean":[1000000.0,1000000.0,1000000.0],"max":[1000000.0,1000000.0,1000000.0]}"#),
+            "{reply}"
+        );
+        assert!(
+            reply.contains(r#"{"key":"cpu","mean":[0.5,0.5,0.5],"max":[0.5,0.5,0.5]}"#),
+            "{reply}"
+        );
+    }
+
+    #[test]
+    fn test_a_host_range_past_what_is_held_answers_with_empty_points() {
+        const AT: u64 = 1_764_000_000_000;
+        let request = format!(
+            r#"{{"topic":"host","key":"range","id":22,"params":{{"series":["cpu"],"from":{},"to":{},"points":4}}}}"#,
+            AT.saturating_sub(20_000),
+            AT.saturating_add(20_000)
+        );
+        let reply = respond(request.as_bytes(), &host_handles(AT)).unwrap();
+        assert!(reply.contains(r#""mean":[null,null,0.5,0.5]"#), "{reply}");
+    }
+
+    #[test]
+    fn test_a_host_range_asking_for_what_is_not_kept_is_refused() {
+        let ask = |params: &str| {
+            let request = format!(r#"{{"topic":"host","key":"range","id":23,"params":{params}}}"#);
+            respond(request.as_bytes(), &handles()).unwrap()
+        };
+        for params in [
+            r#"{"series":["swap"],"from":1,"to":2,"points":1}"#,
+            r#"{"series":[],"from":1,"to":2,"points":1}"#,
+            r#"{"series":["cpu","load","memory","net_in"],"from":1,"to":2,"points":1}"#,
+            r#"{"series":["cpu"],"from":2,"to":2,"points":1}"#,
+            r#"{"series":["cpu"],"from":1,"to":2}"#,
+            r#"{"series":"cpu","from":1,"to":2,"points":1}"#,
+        ] {
+            let reply = ask(params);
+            assert!(reply.contains(r#""id":23"#), "{reply}");
+            assert!(reply.contains(r#""error":"#), "{params}: {reply}");
+        }
     }
 
     #[test]
@@ -1580,6 +1957,61 @@ mod tests {
     }
 
     #[test]
+    fn test_only_viewer_keys_let_the_page_reach_anthropic() {
+        assert!(SECURITY_HEADERS.contains(" connect-src 'self'; "));
+        assert!(!SECURITY_HEADERS.contains("anthropic"));
+        assert!(VIEWER_KEY_HEADERS.contains(" connect-src 'self' https://api.anthropic.com; "));
+        assert_eq!(
+            VIEWER_KEY_HEADERS.replace(" https://api.anthropic.com", ""),
+            SECURITY_HEADERS
+        );
+    }
+
+    #[tokio::test]
+    async fn test_the_page_carries_the_viewer_key_policy_only_with_the_flag() {
+        for viewer_keys in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let handles = Handles {
+                    viewer_keys,
+                    ..handles()
+                };
+                handle(
+                    socket,
+                    handles,
+                    Limits::new(),
+                    &["dash.example".to_string()],
+                )
+                .await
+            });
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            client
+                .write_all(b"GET / HTTP/1.1\r\nHost: dash.example\r\n\r\n")
+                .await
+                .unwrap();
+            let mut reply = String::new();
+            let _ = client.read_to_string(&mut reply).await;
+            server.await.unwrap().unwrap();
+            assert_eq!(
+                reply.contains("https://api.anthropic.com"),
+                viewer_keys,
+                "{reply}"
+            );
+        }
+        let reply = respond(
+            br#"{"topic":"ask","key":"status","id":7}"#,
+            &Handles {
+                viewer_keys: true,
+                ..handles()
+            },
+        )
+        .unwrap();
+        assert!(reply.contains(r#""viewer_keys":true"#), "{reply}");
+    }
+
+    #[test]
     fn test_policy_still_permits_validator_icons() {
         assert!(SECURITY_HEADERS.contains("img-src 'self' data: https:"));
         assert!(!SECURITY_HEADERS.contains("img-src 'self'\r\n"));
@@ -1873,6 +2305,172 @@ mod tests {
         )
         .await;
         assert!(reply.starts_with("HTTP/1.1 405 Method Not Allowed"));
+    }
+
+    /// A post to `/ask`, answered by a dashboard with `ask` set; the model's port is closed, so a
+    /// question that gets through to the call comes back busy.
+    async fn ask_request(request: &[u8], ask: bool, after: Option<&[u8]>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = crate::ask::AskConfig {
+            key: "sk-test".to_string(),
+            model: crate::ask::DEFAULT_MODEL.to_string(),
+            daily_requests: 10,
+            daily_tokens: 10_000,
+            client_header: None,
+        };
+        let ask = ask.then(|| Arc::new(Ask::with_url(config, "http://127.0.0.1:9/").unwrap()));
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let handles = Handles { ask, ..handles() };
+            handle(
+                socket,
+                handles,
+                Limits::new(),
+                &["dash.example".to_string()],
+            )
+            .await
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client.write_all(request).await.unwrap();
+        if let Some(after) = after {
+            sleep(Duration::from_millis(50)).await;
+            client.write_all(after).await.unwrap();
+        }
+        let mut reply = String::new();
+        let _ = client.read_to_string(&mut reply).await;
+        server.await.unwrap().unwrap();
+        reply
+    }
+
+    fn ask_post(origin: &str, kind: &str, body: &str) -> String {
+        format!(
+            "POST /ask HTTP/1.1\r\nHost: dash.example\r\n{origin}Content-Type: \
+             {kind}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    const SAME_ORIGIN: &str = "Origin: https://dash.example\r\n";
+
+    #[tokio::test]
+    async fn test_ask_is_not_found_without_a_key() {
+        let post = ask_post(SAME_ORIGIN, "application/json", r#"{"question":"fees"}"#);
+        let reply = ask_request(post.as_bytes(), false, None).await;
+        assert!(reply.starts_with("HTTP/1.1 404 Not Found"), "{reply}");
+        assert!(reply.ends_with(r#"{"error":"off"}"#), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn test_ask_refuses_another_origin_no_origin_and_other_content() {
+        let body = r#"{"question":"fees"}"#;
+        for (post, expected) in [
+            (
+                ask_post("Origin: https://evil.example\r\n", "application/json", body),
+                "403 Forbidden",
+            ),
+            (ask_post("", "application/json", body), "403 Forbidden"),
+            (ask_post(SAME_ORIGIN, "text/plain", body), "400 Bad Request"),
+        ] {
+            let reply = ask_request(post.as_bytes(), true, None).await;
+            assert!(
+                reply.starts_with(&format!("HTTP/1.1 {expected}")),
+                "{reply}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_ask_refuses_a_large_body_unread() {
+        let post = "POST /ask HTTP/1.1\r\nHost: dash.example\r\nOrigin: https://dash.example\r\nContent-Type: application/json\r\nContent-Length: 9000\r\n\r\n";
+        let reply = ask_request(post.as_bytes(), true, None).await;
+        assert!(
+            reply.starts_with("HTTP/1.1 413 Payload Too Large"),
+            "{reply}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_ask_reads_a_body_sent_after_the_head_and_passes_it_on() {
+        let body = r#"{"question":"worst replay last hour"}"#;
+        let post = ask_post(SAME_ORIGIN, "application/json; charset=utf-8", "");
+        let post = post.replace(
+            "Content-Length: 0",
+            &format!("Content-Length: {}", body.len()),
+        );
+        let reply = ask_request(post.as_bytes(), true, Some(body.as_bytes())).await;
+        assert!(
+            reply.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "{reply}"
+        );
+        assert!(reply.contains("content-type: application/json"), "{reply}");
+        assert!(reply.ends_with(r#"{"error":"busy"}"#), "{reply}");
+        // A question the server cannot read never reaches the call.
+        let post = ask_post(SAME_ORIGIN, "application/json", r#"{"asked":"fees"}"#);
+        let reply = ask_request(post.as_bytes(), true, None).await;
+        assert!(reply.starts_with("HTTP/1.1 400 Bad Request"), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn test_ask_reads_a_character_split_between_the_head_and_the_rest() {
+        let body = r#"{"question":"手数料はいくら"}"#.as_bytes();
+        let split = body
+            .iter()
+            .position(|&byte| byte >= 0x80)
+            .unwrap()
+            .saturating_add(1);
+        let head = ask_post(SAME_ORIGIN, "application/json", "");
+        let head = head.replace(
+            "Content-Length: 0",
+            &format!("Content-Length: {}", body.len()),
+        );
+        let mut first = head.into_bytes();
+        first.extend_from_slice(&body[..split]);
+        let reply = ask_request(&first, true, Some(&body[split..])).await;
+        // Read whole and passed on: the model's closed port answers busy.
+        assert!(reply.ends_with(r#"{"error":"busy"}"#), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn test_a_refused_ask_with_a_body_still_gets_its_whole_reply() {
+        let body = format!(r#"{{"question":"{}"}}"#, "a".repeat(3000));
+        let post = ask_post("Origin: https://evil.example\r\n", "application/json", "");
+        let post = post.replace(
+            "Content-Length: 0",
+            &format!("Content-Length: {}", body.len()),
+        );
+        let reply = ask_request(post.as_bytes(), true, Some(body.as_bytes())).await;
+        assert!(reply.starts_with("HTTP/1.1 403 Forbidden"), "{reply}");
+        assert!(reply.ends_with(r#"{"error":"origin"}"#), "{reply}");
+    }
+
+    #[test]
+    fn test_the_viewer_header_is_its_last_line() {
+        let head =
+            "POST /ask HTTP/1.1\r\nX-Client: 1.1.1.1\r\nHost: d\r\nx-client: 2.2.2.2\r\n\r\n";
+        assert_eq!(last_header(head, "X-Client"), Some("2.2.2.2"));
+        assert_eq!(last_header(head, "Absent"), None);
+    }
+
+    #[test]
+    fn test_ask_status_says_whether_a_hosted_model_answers() {
+        let reply = respond(br#"{"topic":"ask","key":"status","id":5}"#, &handles()).unwrap();
+        assert!(reply.contains(r#""hosted":false"#), "{reply}");
+        let config = crate::ask::AskConfig {
+            key: "sk-test".to_string(),
+            model: "claude-opus-5-5".to_string(),
+            daily_requests: 1,
+            daily_tokens: 1,
+            client_header: None,
+        };
+        let handles = Handles {
+            ask: Some(Arc::new(Ask::new(config).unwrap())),
+            ..handles()
+        };
+        let reply = respond(br#"{"topic":"ask","key":"status","id":6}"#, &handles).unwrap();
+        assert!(reply.contains(r#""hosted":true"#), "{reply}");
+        assert!(reply.contains(r#""model":"claude-opus-5-5""#), "{reply}");
+        assert!(!reply.contains("sk-test"), "{reply}");
     }
 
     type Served = (
