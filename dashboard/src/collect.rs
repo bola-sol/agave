@@ -56,6 +56,7 @@ mod fee_payers;
 mod finalization;
 mod gossip_peers;
 mod handoff;
+mod leader_path;
 mod skip_rate;
 mod slot_clock;
 
@@ -122,6 +123,9 @@ pub struct Replies {
     /// The Cluster page's charts, gathered only while someone is asking.
     pub cluster_charts: RwLock<Arc<str>>,
     pub cluster_charts_wanted: AtomicU64,
+    /// Leader Path's places and figures, gathered only while someone is asking.
+    pub leader_path: RwLock<Arc<str>>,
+    pub leader_path_wanted: AtomicU64,
     /// The client, country and stake of staked nodes and scheduled leaders, for the schedule's leader
     /// conditions.
     pub leader_traits: RwLock<LeaderMap>,
@@ -200,6 +204,8 @@ impl Default for Replies {
             handoff_leaders: RwLock::default(),
             cluster_charts: RwLock::new(Arc::from("null")),
             cluster_charts_wanted: AtomicU64::new(0),
+            leader_path: RwLock::new(Arc::from("null")),
+            leader_path_wanted: AtomicU64::new(0),
             leader_traits: RwLock::default(),
         }
     }
@@ -597,6 +603,9 @@ pub struct Collector {
     leader_traits_at: Instant,
     /// Unix milliseconds the Cluster page's charts were last gathered.
     cluster_charts_made: u64,
+    /// Unix milliseconds and epoch of Leader Path's last gather.
+    leader_path_made: u64,
+    leader_path_epoch: Option<Epoch>,
     /// Unix milliseconds this node caught up with the cluster, where it had to.
     caught_up_millis: Option<u64>,
     /// The previous epoch's skipped percent, by the epoch it was read in.
@@ -712,6 +721,8 @@ impl Collector {
             last_slow_tick: now.checked_sub(SLOW_TICK).unwrap_or(now),
             leader_traits_at: now.checked_sub(LEADER_TRAITS_EVERY).unwrap_or(now),
             cluster_charts_made: 0,
+            leader_path_made: 0,
+            leader_path_epoch: None,
             caught_up_millis: None,
             previous_skips: None,
             subscribers: 0,
@@ -883,6 +894,11 @@ impl Collector {
             self.cluster_charts_made = now_millis;
             let peers = self.ctx.cluster_info.all_peers();
             self.collect_cluster_charts(&root_bank, &working_bank, &peers, now_millis);
+        }
+        // The working bank's epoch, so a new epoch is answered as soon as the page has its schedule.
+        if subscribers > 0 && self.leader_path_due(now_millis, working_bank.epoch()) {
+            self.leader_path_made = now_millis;
+            self.collect_leader_path(&working_bank);
         }
 
         if subscribers > 0 && now.duration_since(self.last_slow_tick) >= SLOW_TICK {
