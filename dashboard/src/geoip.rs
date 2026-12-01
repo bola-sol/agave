@@ -110,6 +110,11 @@ pub fn city(ip: IpAddr) -> Option<&'static City> {
     city_table()?.city(u32::from(ip))
 }
 
+/// A city by its id in the embedded table.
+pub fn city_by_id(id: u16) -> Option<&'static City> {
+    city_table()?.cities.get(usize::from(id))
+}
+
 /// The table's own copy of a country code; none for a code it does not hold.
 pub fn code(code: &str) -> Option<&'static str> {
     table()?
@@ -433,7 +438,10 @@ mod tests {
     #[test]
     fn looks_up_the_city_holding_the_address() {
         let table = decode_cities(&pack_cities(
-            &[("Frankfurt", "DE", 5011, 868), ("São Paulo", "BR", -2355, -4663)],
+            &[
+                ("Frankfurt", "DE", 5011, 868),
+                ("São Paulo", "BR", -2355, -4663),
+            ],
             &[
                 (0, NO_CITY),
                 (ip("5.0.0.0"), 0),
@@ -445,7 +453,11 @@ mod tests {
         assert_eq!(table.city(ip("4.255.255.255")), None);
         let frankfurt = table.city(ip("5.0.0.255")).unwrap();
         assert_eq!(
-            (frankfurt.id, frankfurt.name.as_str(), frankfurt.country.as_str()),
+            (
+                frankfurt.id,
+                frankfurt.name.as_str(),
+                frankfurt.country.as_str()
+            ),
             (0, "Frankfurt", "DE")
         );
         assert_eq!((frankfurt.lat, frankfurt.lon), (50.11, 8.68));
@@ -480,7 +492,10 @@ mod tests {
         assert!(table.starts.len() > 100_000);
         let countries = decode(PACKED).unwrap();
         for city in &table.cities {
-            assert!(!city.name.is_empty() && !city.name.contains('('), "{city:?}");
+            assert!(
+                !city.name.is_empty() && !city.name.contains('('),
+                "{city:?}"
+            );
             assert!(continent(&city.country).is_some(), "{city:?}");
             assert!(countries.codes.contains(&city.country), "{city:?}");
         }
