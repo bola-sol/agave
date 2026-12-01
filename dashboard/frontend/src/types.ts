@@ -765,6 +765,36 @@ export interface StakeByCountry {
   continents: { code: string | null; stake: number }[];
 }
 
+/** Leader Path: per leader of the current epoch's schedule, parallel to `epoch.new`'s `leaders`. */
+export interface LeaderPath {
+  epoch: number;
+  /** The cities the leaders are in; `city` indexes this list. */
+  cities: { name: string; country: string; lat: number; lon: number }[];
+  /** 0 unplaced, 1 country only, 2 the gossip address's city, 3 a location registered on chain. */
+  source: number[];
+  /** Two letters: AF, AN, AS, EU, NA, OC or SA. */
+  continent: (string | null)[];
+  country: (string | null)[];
+  city: (number | null)[];
+  lat: (number | null)[];
+  lon: (number | null)[];
+  stake: number[];
+  figures: LeaderPathFigures;
+}
+
+/** Over every handoff in the epoch's schedule; repeat turns by one leader are no handoff. */
+export interface LeaderPathFigures {
+  handoffs: number;
+  hops: number;
+  mean_hop_km: number | null;
+  region_pairs: number;
+  region_share: number | null;
+  city_pairs: number;
+  city_share: number | null;
+  /** Each figure per equal span of the epoch's turns, null where nothing was measured. */
+  bins: { hop: (number | null)[]; region: (number | null)[]; city: (number | null)[] };
+}
+
 /** The Cluster page's charts, from where this node caught up to now. */
 export interface ClusterCharts {
   epoch: number;
