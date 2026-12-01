@@ -7,6 +7,7 @@ import {
   REGION_NAMES,
   SLOTS_PER_TURN,
   arcPaths,
+  continentName,
   dotRadius,
   groupAt,
   hopText,
@@ -16,6 +17,7 @@ import {
   placeLeaders,
   regionCentres,
   ribbonRuns,
+  ribbonSlotMillis,
   ribbonTurns,
   sparkLine,
   type Centre,
@@ -27,7 +29,7 @@ import type { EpochInfo, LeaderPathFigures } from "../types";
 import { useMedia } from "../useMedia";
 import { usePolledRequest } from "../usePolledRequest";
 import { useRequests, useStore } from "../useStore";
-import { Fold } from "./primitives";
+import { Explain, Section } from "./primitives";
 
 /** Inside the server's thirty-second wanted window, as the charts poll. */
 const POLL_MS = 15_000;
@@ -44,7 +46,7 @@ function untilText(seconds: number): string {
 
 /** The ribbon's span on a wide screen, in whole minutes. */
 function ribbonMinutes(slotMillis: number): number {
-  return Math.max(1, Math.round((ribbonTurns(slotMillis, false) * SLOTS_PER_TURN * slotMillis) / 60_000));
+  return Math.max(1, Math.round((ribbonTurns(slotMillis, false) * SLOTS_PER_TURN * ribbonSlotMillis(slotMillis)) / 60_000));
 }
 
 interface Now {
@@ -380,24 +382,39 @@ function Ribbon({
   compact: boolean;
 }): ReactElement {
   const [hoverTurn, setHoverTurn] = useState<number | null>(null);
+  const still = useMedia("(prefers-reduced-motion: reduce)");
   const { turns, leaders, start_slot } = epoch;
   const span = ribbonTurns(now.slotMillis, narrow);
   const back = Math.round(span * 0.08);
   const from = now.turn - back;
   const runs = useMemo(() => ribbonRuns(turns, places, from, from + span + 1), [turns, places, from, span]);
   const cell = 100 / (span + 1);
-  const phase = now.slotInTurn / SLOTS_PER_TURN;
-  const xOf = (turn: number) => ((turn - from - phase) / span) * 100;
-  const turnSeconds = (now.slotMillis * SLOTS_PER_TURN) / 1000;
+  const turnMillis = now.slotMillis * SLOTS_PER_TURN;
+  // One linear slide a turn, ending one turn along, where the next turn's layout starts.
+  const begin = () => {
+    const phase = now.slotInTurn / SLOTS_PER_TURN;
+    return { turn: now.turn, phase, at: Date.now(), millis: Math.max(1, (1 - phase) * turnMillis) };
+  };
+  const [slide, setSlide] = useState(begin);
+  if (slide.turn !== now.turn) setSlide(begin());
+  const slideStyle = {
+    width: `${((span + 1) / span) * 100}%`,
+    "--lp-slide-from": `-${((slide.phase / (span + 1)) * 100).toFixed(3)}%`,
+    "--lp-slide-to": `-${cell.toFixed(3)}%`,
+    animationDuration: `${Math.round(slide.millis)}ms`,
+  } as CSSProperties;
+  const turnSeconds = (ribbonSlotMillis(now.slotMillis) * SLOTS_PER_TURN) / 1000;
   const ticks = [
-    { label: "now", at: now.turn + phase },
-    { label: "+1 min", at: now.turn + phase + 60 / turnSeconds },
-    { label: "+2 min", at: now.turn + phase + 120 / turnSeconds },
+    { label: "now", at: back },
+    { label: "+1 min", at: back + 60 / turnSeconds },
+    { label: "+2 min", at: back + 120 / turnSeconds },
   ];
   const epochEnd = turns.length < from + span ? turns.length : null;
   const pick = (event: MouseEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
-    const at = Math.floor(((event.clientX - box.left) / box.width) * span + phase);
+    // Reduced motion holds the ribbon where the turn was first seen.
+    const moved = still ? slide.phase : Math.min(1, slide.phase + (Date.now() - slide.at) / turnMillis);
+    const at = Math.floor(((event.clientX - box.left) / box.width) * span + moved);
     setHoverTurn(from + Math.max(0, Math.min(span, at)));
   };
 
@@ -426,13 +443,7 @@ function Ribbon({
         <div
           key={now.turn}
           className="lp-lane-shift"
-          style={
-            {
-              width: `${((span + 1) / span) * 100}%`,
-              "--lp-shift": `-${((phase / (span + 1)) * 100).toFixed(3)}%`,
-              transitionDuration: `${now.slotMillis}ms`,
-            } as CSSProperties
-          }
+          style={slideStyle}
         >
           {runs.map((run) => {
             const current = run.start <= now.turn && now.turn < run.start + run.length;
@@ -450,19 +461,21 @@ function Ribbon({
               </i>
             );
           })}
+          {epochEnd !== null && <span className="lp-epoch-mark" style={{ left: `${((epochEnd - from) * cell).toFixed(4)}%` }} />}
         </div>
-        <span className="lp-now-mark" style={{ left: `${xOf(now.turn + phase)}%` }} />
-        {epochEnd !== null && <span className="lp-epoch-mark" style={{ left: `${xOf(epochEnd)}%` }} />}
+        <span className="lp-now-mark" style={{ left: `${(back / span) * 100}%` }} />
       </div>
       {!compact && (
         <>
           <div className="lp-ticks" aria-hidden="true">
             {ticks.map((tick) => (
-              <span key={tick.label} style={{ left: `${xOf(tick.at)}%` }}>
+              <span key={tick.label} style={{ left: `${(tick.at / span) * 100}%` }}>
                 {tick.label}
               </span>
             ))}
-            {epochEnd !== null && <span style={{ left: `${xOf(epochEnd)}%` }}>epoch {epoch.epoch + 1}</span>}
+            <div key={now.turn} className="lp-lane-shift is-ticks" style={slideStyle}>
+              {epochEnd !== null && <span style={{ left: `${((epochEnd - from) * cell).toFixed(4)}%` }}>epoch {epoch.epoch + 1}</span>}
+            </div>
           </div>
           <div className="lp-lane-read">{read}</div>
         </>
@@ -477,18 +490,21 @@ function Tiles({ figures, turn, turns }: { figures: LeaderPathFigures; turn: num
   const tiles = [
     {
       label: "Mean hop",
+      explain: null,
       value: figures.mean_hop_km === null ? "—" : `${count(figures.mean_hop_km)} km`,
       over: figures.hops,
       line: sparkLine(figures.bins.hop, at),
     },
     {
       label: "Region handoff",
+      explain: "Share of handoffs where the next leader is in the same region.",
       value: percent(figures.region_share),
       over: figures.region_pairs,
       line: sparkLine(figures.bins.region, at),
     },
     {
       label: "City handoff",
+      explain: "Share of handoffs where the next leader is in the same city.",
       value: percent(figures.city_share),
       over: figures.city_pairs,
       line: sparkLine(figures.bins.city, at),
@@ -499,7 +515,7 @@ function Tiles({ figures, turn, turns }: { figures: LeaderPathFigures; turn: num
       {tiles.map((tile) => (
         <div key={tile.label} className="lp-tile">
           <div className="lp-tile-text">
-            <h4>{tile.label}</h4>
+            <h4>{tile.explain ? <Explain text={tile.explain}>{tile.label}</Explain> : tile.label}</h4>
             <b>{tile.value}</b>
             <small>
               {tile.over === figures.handoffs
@@ -538,7 +554,10 @@ function RegionKey({
     const of = (keep: (place: Placed) => boolean) =>
       places.filter(keep).reduce((sum, place) => sum + place.stake, 0) / total;
     return {
-      regions: REGIONS.map((region) => ({ region, share: of((place) => place.region === region) })),
+      regions: REGIONS.filter((region) => places.some((place) => place.region === region)).map((region) => ({
+        region,
+        share: of((place) => place.region === region),
+      })),
       unplaced: of((place) => place.region === null),
     };
   }, [places]);
@@ -559,7 +578,7 @@ function RegionKey({
           {REGION_NAMES[region]} {percent(share)}
         </button>
       ))}
-      {shares.unplaced > 0 && (
+      {places.some((place) => place.region === null) && (
         <span className="lp-key is-static">
           <i className="lp-swatch is-unplaced" />
           no location {percent(shares.unplaced)}
@@ -577,7 +596,7 @@ function RegionKey({
   );
 }
 
-function LeaderPathBody(): ReactElement {
+export function LeaderPathCard(): ReactElement {
   const store = useStore();
   const requests = useRequests();
   const epoch = store.get("epoch", "new") ?? null;
@@ -597,7 +616,11 @@ function LeaderPathBody(): ReactElement {
 
   const ready = reply !== null && epoch !== null && reply.epoch === epoch.epoch && epoch.turns.length > 0;
   if (!ready || completed == null) {
-    return <p className="lp-gathering">Gathering where this epoch's leaders sit.</p>;
+    return (
+      <Section head={<h2 className="fold-title">Leader Path</h2>} label="Leader Path" className="lp-shell">
+        <p className="lp-gathering">Gathering where this epoch's leaders sit.</p>
+      </Section>
+    );
   }
   const nowSlot = Math.max(epoch.start_slot, Math.min(epoch.end_slot, completed + 1));
   const offset = nowSlot - epoch.start_slot;
@@ -610,8 +633,6 @@ function LeaderPathBody(): ReactElement {
   const nameOf = (key: string) => store.nameOf(key) ?? shortKey(key, 4, 4);
   const current = places[epoch.turns[now.turn] ?? -1];
   const [start, end] = groupAt(epoch.turns, places, now.turn);
-  const registered = places.filter((place) => place.registered);
-  const total = places.reduce((sum, place) => sum + place.stake, 0) || 1;
   // Hover dims without a render; leaving puts back the pinned region.
   const focus = (region: Region | null) => {
     const element = wrap.current;
@@ -622,17 +643,20 @@ function LeaderPathBody(): ReactElement {
   };
   const pin = (region: Region) => setPinned((held) => (held === region ? null : region));
 
-  return (
+  const chip = (
+    <h2 className="lp-chip" style={{ "--lp-c": colour(current?.region ?? null) } as CSSProperties}>
+      <i className="lp-chip-dot" />
+      <b>Leading: {continentName(current?.continent ?? null) ?? "no location"}</b>
+      <span>
+        {now.turn - start >= GROUP_SCAN || end - now.turn >= GROUP_SCAN
+          ? `· ${GROUP_SCAN}+ turns here`
+          : `· turn ${now.turn - start + 1} of ${end - start} here`}
+      </span>
+    </h2>
+  );
+
+  const body = (
     <div className="lp" ref={wrap} data-region={regionAttr(current?.region ?? null)} data-focus={pinned ?? undefined}>
-      <div className="lp-chip" style={{ "--lp-c": colour(current?.region ?? null) } as CSSProperties}>
-        <i className="lp-chip-dot" />
-        <b>Leading: {current?.region ? REGION_NAMES[current.region] : "no location"}</b>
-        <span>
-          {now.turn - start >= GROUP_SCAN || end - now.turn >= GROUP_SCAN
-            ? `· ${GROUP_SCAN}+ turns here`
-            : `· turn ${now.turn - start + 1} of ${end - start} here`}
-        </span>
-      </div>
       <div className="lp-top">
         <MapPanel epoch={epoch} places={places} now={now} nameOf={nameOf} pinned={pinned} />
         <section className="card lp-side">
@@ -650,14 +674,7 @@ function LeaderPathBody(): ReactElement {
               {narrow ? "Turns by Region" : `Turns by Region, the Next ${ribbonMinutes(now.slotMillis)} Minutes`}
             </button>
           </h3>
-          {ribbonOpen ? (
-            <span className="lp-reg-line">
-              {registered.length} of {places.length} leaders registered a location,{" "}
-              {percent(registered.reduce((sum, place) => sum + place.stake, 0) / total)} of stake
-            </span>
-          ) : (
-            <Ribbon epoch={epoch} places={places} now={now} nameOf={nameOf} narrow={narrow} compact />
-          )}
+          {!ribbonOpen && <Ribbon epoch={epoch} places={places} now={now} nameOf={nameOf} narrow={narrow} compact />}
         </div>
         {ribbonOpen && (
           <>
@@ -669,13 +686,9 @@ function LeaderPathBody(): ReactElement {
       </section>
     </div>
   );
-}
-
-export function LeaderPathCard(): ReactElement {
   return (
-    <Fold id="leader-path" title="Leader Path" summary="Where this epoch's leaders sit and how far each handoff travels">
-      <LeaderPathBody />
-    </Fold>
+    <Section head={chip} label="Leader Path" className="lp-shell">
+      {body}
+    </Section>
   );
 }
-
