@@ -1,5 +1,6 @@
-//! The country of an IPv4 address, from DB-IP's IP to Country Lite (CC BY 4.0) as packed by
-//! `geoip/generate.py`.
+//! The country and city of an IPv4 address, from DB-IP's IP to Country Lite and IP to City Lite
+//! (CC BY 4.0) as packed by `geoip/generate.py`. Cities cover only networks hosting a staked
+//! validator.
 
 use {
     flate2::read::GzDecoder,
@@ -7,8 +8,13 @@ use {
 };
 
 static PACKED: &[u8] = include_bytes!("../geoip/country-ipv4.bin.gz");
+static CITY_PACKED: &[u8] = include_bytes!("../geoip/city-ipv4.bin.gz");
 
 const MAGIC: &[u8] = b"GEO4";
+const CITY_MAGIC: &[u8] = b"GEC1";
+
+/// A range the city table places in no city.
+const NO_CITY: u16 = u16::MAX;
 
 /// A range DB-IP places in no country.
 const UNKNOWN: u8 = u8::MAX;
@@ -35,6 +41,37 @@ impl Table {
     }
 }
 
+/// A city of the embedded table; `id` is its index there, the same for every address in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct City {
+    pub id: u16,
+    pub name: String,
+    pub country: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+#[derive(Debug)]
+struct CityTable {
+    cities: Vec<City>,
+    starts: Vec<u32>,
+    index: Vec<u16>,
+}
+
+impl CityTable {
+    fn city(&self, ip: u32) -> Option<&City> {
+        let at = self
+            .starts
+            .partition_point(|start| *start <= ip)
+            .checked_sub(1)?;
+        let city = *self.index.get(at)?;
+        if city == NO_CITY {
+            return None;
+        }
+        self.cities.get(usize::from(city))
+    }
+}
+
 fn table() -> Option<&'static Table> {
     static TABLE: OnceLock<Option<Table>> = OnceLock::new();
     TABLE
@@ -52,6 +89,25 @@ pub fn country(ip: IpAddr) -> Option<&'static str> {
         return None;
     };
     table()?.country(u32::from(ip))
+}
+
+fn city_table() -> Option<&'static CityTable> {
+    static TABLE: OnceLock<Option<CityTable>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            decode_cities(CITY_PACKED)
+                .inspect_err(|err| log::error!("dashboard: city table unreadable: {err}"))
+                .ok()
+        })
+        .as_ref()
+}
+
+/// The city DB-IP places `ip` in; none for IPv6, an unplaced range or a network the table omits.
+pub fn city(ip: IpAddr) -> Option<&'static City> {
+    let IpAddr::V4(ip) = ip.to_canonical() else {
+        return None;
+    };
+    city_table()?.city(u32::from(ip))
 }
 
 /// The table's own copy of a country code; none for a code it does not hold.
@@ -101,29 +157,18 @@ pub fn continent(country: &str) -> Option<&'static str> {
         .map(|(continent, _)| *continent)
 }
 
-fn decode(packed: &[u8]) -> Result<Table, &'static str> {
+fn gunzip(packed: &[u8]) -> Result<Vec<u8>, &'static str> {
     let mut bytes = Vec::new();
     GzDecoder::new(packed)
         .read_to_end(&mut bytes)
         .map_err(|_| "not gzip")?;
-    let rest = bytes.strip_prefix(MAGIC).ok_or("wrong header")?;
-    let (&code_count, rest) = rest.split_first().ok_or("truncated")?;
-    if code_count == UNKNOWN {
-        return Err("too many countries");
-    }
-    let (codes, rest) = rest
-        .split_at_checked(usize::from(code_count).saturating_mul(2))
-        .ok_or("truncated")?;
-    let codes = codes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|code| std::str::from_utf8(code).map(str::to_owned))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "country code not text")?;
+    Ok(bytes)
+}
+
+/// A u32 LE row count and that many LEB128 start deltas, strictly rising from 0.0.0.0.
+fn read_starts(rest: &[u8]) -> Result<(Vec<u32>, &[u8]), &'static str> {
     let (row_count, mut rest) = rest.split_first_chunk::<4>().ok_or("truncated")?;
     let row_count = usize::try_from(u32::from_le_bytes(*row_count)).map_err(|_| "too many rows")?;
-
     let mut starts = Vec::with_capacity(row_count.min(rest.len()));
     let mut start: u32 = 0;
     for _ in 0..row_count {
@@ -140,7 +185,28 @@ fn decode(packed: &[u8]) -> Result<Table, &'static str> {
     if starts.first() != Some(&0) {
         return Err("first range does not start at 0.0.0.0");
     }
-    if rest.len() != row_count {
+    Ok((starts, rest))
+}
+
+fn decode(packed: &[u8]) -> Result<Table, &'static str> {
+    let bytes = gunzip(packed)?;
+    let rest = bytes.strip_prefix(MAGIC).ok_or("wrong header")?;
+    let (&code_count, rest) = rest.split_first().ok_or("truncated")?;
+    if code_count == UNKNOWN {
+        return Err("too many countries");
+    }
+    let (codes, rest) = rest
+        .split_at_checked(usize::from(code_count).saturating_mul(2))
+        .ok_or("truncated")?;
+    let codes = codes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|code| std::str::from_utf8(code).map(str::to_owned))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "country code not text")?;
+    let (starts, rest) = read_starts(rest)?;
+    if rest.len() != starts.len() {
         return Err("country column the wrong length");
     }
     if rest
@@ -153,6 +219,57 @@ fn decode(packed: &[u8]) -> Result<Table, &'static str> {
         codes,
         starts,
         countries: rest.to_vec(),
+    })
+}
+
+fn decode_cities(packed: &[u8]) -> Result<CityTable, &'static str> {
+    let bytes = gunzip(packed)?;
+    let rest = bytes.strip_prefix(CITY_MAGIC).ok_or("wrong header")?;
+    let (count, mut rest) = rest.split_first_chunk::<2>().ok_or("truncated")?;
+    let count = u16::from_le_bytes(*count);
+    if count == NO_CITY {
+        return Err("too many cities");
+    }
+    let mut cities = Vec::with_capacity(usize::from(count));
+    for id in 0..count {
+        let (&length, tail) = rest.split_first().ok_or("truncated")?;
+        let (name, tail) = tail
+            .split_at_checked(usize::from(length))
+            .ok_or("truncated")?;
+        let (country, tail) = tail.split_first_chunk::<2>().ok_or("truncated")?;
+        let (lat, tail) = tail.split_first_chunk::<2>().ok_or("truncated")?;
+        let (lon, tail) = tail.split_first_chunk::<2>().ok_or("truncated")?;
+        let lat = f64::from(i16::from_le_bytes(*lat)) / 100.0;
+        let lon = f64::from(i16::from_le_bytes(*lon)) / 100.0;
+        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+            return Err("city point off the globe");
+        }
+        cities.push(City {
+            id,
+            name: std::str::from_utf8(name)
+                .map_err(|_| "city name not text")?
+                .to_owned(),
+            country: std::str::from_utf8(country)
+                .map_err(|_| "country code not text")?
+                .to_owned(),
+            lat,
+            lon,
+        });
+        rest = tail;
+    }
+    let (starts, rest) = read_starts(rest)?;
+    let (index, tail) = rest.as_chunks::<2>();
+    if index.len() != starts.len() || !tail.is_empty() {
+        return Err("city column the wrong length");
+    }
+    let index: Vec<u16> = index.iter().map(|at| u16::from_le_bytes(*at)).collect();
+    if index.iter().any(|at| *at != NO_CITY && *at >= count) {
+        return Err("city index out of range");
+    }
+    Ok(CityTable {
+        cities,
+        starts,
+        index,
     })
 }
 
@@ -279,6 +396,109 @@ mod tests {
             decode(&pack(&["AU"], &[(16, 0)])).unwrap_err(),
             "first range does not start at 0.0.0.0"
         );
+    }
+
+    fn pack_cities(cities: &[(&str, &str, i16, i16)], rows: &[(u32, u16)]) -> Vec<u8> {
+        let mut raw = CITY_MAGIC.to_vec();
+        raw.extend_from_slice(&(cities.len() as u16).to_le_bytes());
+        for (name, country, lat, lon) in cities {
+            raw.push(name.len() as u8);
+            raw.extend_from_slice(name.as_bytes());
+            raw.extend_from_slice(country.as_bytes());
+            raw.extend_from_slice(&lat.to_le_bytes());
+            raw.extend_from_slice(&lon.to_le_bytes());
+        }
+        raw.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+        let mut previous = 0;
+        for (start, _) in rows {
+            let mut delta = start.checked_sub(previous).unwrap();
+            loop {
+                let byte = (delta & 0x7f) as u8;
+                delta >>= 7;
+                raw.push(if delta == 0 { byte } else { byte | 0x80 });
+                if delta == 0 {
+                    break;
+                }
+            }
+            previous = *start;
+        }
+        for (_, city) in rows {
+            raw.extend_from_slice(&city.to_le_bytes());
+        }
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&raw).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn looks_up_the_city_holding_the_address() {
+        let table = decode_cities(&pack_cities(
+            &[("Frankfurt", "DE", 5011, 868), ("São Paulo", "BR", -2355, -4663)],
+            &[
+                (0, NO_CITY),
+                (ip("5.0.0.0"), 0),
+                (ip("5.0.1.0"), 1),
+                (ip("5.0.2.0"), NO_CITY),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(table.city(ip("4.255.255.255")), None);
+        let frankfurt = table.city(ip("5.0.0.255")).unwrap();
+        assert_eq!(
+            (frankfurt.id, frankfurt.name.as_str(), frankfurt.country.as_str()),
+            (0, "Frankfurt", "DE")
+        );
+        assert_eq!((frankfurt.lat, frankfurt.lon), (50.11, 8.68));
+        let sao_paulo = table.city(ip("5.0.1.0")).unwrap();
+        assert_eq!((sao_paulo.id, sao_paulo.lat), (1, -23.55));
+        assert_eq!(table.city(ip("5.0.2.0")), None);
+    }
+
+    #[test]
+    fn refuses_a_damaged_city_table() {
+        let good = pack_cities(&[("Oslo", "NO", 5991, 1075)], &[(0, NO_CITY), (16, 0)]);
+        assert!(decode_cities(&good).is_ok());
+        assert!(decode_cities(&good[..good.len() / 2]).is_err());
+        assert_eq!(
+            decode_cities(&pack_cities(&[("Oslo", "NO", 5991, 1075)], &[(0, 1)])).unwrap_err(),
+            "city index out of range"
+        );
+        assert_eq!(
+            decode_cities(&pack_cities(&[("Oslo", "NO", 9100, 0)], &[(0, 0)])).unwrap_err(),
+            "city point off the globe"
+        );
+        assert_eq!(
+            decode_cities(&pack(&["AU"], &[(0, 0)])).unwrap_err(),
+            "wrong header"
+        );
+    }
+
+    #[test]
+    fn reads_the_embedded_city_table() {
+        let table = decode_cities(CITY_PACKED).unwrap();
+        assert!(table.cities.len() > 1_000);
+        assert!(table.starts.len() > 100_000);
+        let countries = decode(PACKED).unwrap();
+        for city in &table.cities {
+            assert!(!city.name.is_empty() && !city.name.contains('('), "{city:?}");
+            assert!(continent(&city.country).is_some(), "{city:?}");
+            assert!(countries.codes.contains(&city.country), "{city:?}");
+        }
+        let named = |name: &str, country: &str| {
+            table
+                .cities
+                .iter()
+                .filter(|city| city.name == name && city.country == country)
+                .count()
+        };
+        assert_eq!(named("Frankfurt am Main", "DE"), 0);
+        assert_eq!(named("Frankfurt", "DE"), 1);
+        assert_eq!(named("Frankfurt an der Oder", "DE"), 1);
+        assert_eq!(named("Tokyo", "JP"), 1);
+        assert_eq!(named("Hong Kong", "HK"), 1);
+        assert_eq!(named("Singapore", "SG"), 1);
+        assert_eq!(city("10.0.0.1".parse().unwrap()), None);
+        assert_eq!(city("2001:db8::1".parse().unwrap()), None);
     }
 
     #[test]
