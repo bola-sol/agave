@@ -11,6 +11,14 @@ export const REGION_NAMES: Record<Region, string> = {
   sa: "South America",
   other: "Elsewhere",
 };
+/** The filter keys on narrow screens. */
+export const REGION_SHORT: Record<Region, string> = {
+  eu: "Europe",
+  na: "N. Am.",
+  as: "Asia",
+  sa: "S. Am.",
+  other: "Other",
+};
 /** "Elsewhere" groups the smaller continents; the leading chip names each. */
 const CONTINENT_NAMES: Record<string, string> = {
   EU: "Europe",
@@ -21,6 +29,9 @@ const CONTINENT_NAMES: Record<string, string> = {
   AF: "Africa",
   AN: "Antarctica",
 };
+
+/** Every name the leading chip can show, so it can hold the widest. */
+export const LEADING_NAMES: readonly string[] = [...Object.values(CONTINENT_NAMES), "no location"];
 
 export function continentName(continent: string | null): string | null {
   return continent === null ? null : (CONTINENT_NAMES[continent] ?? continent);
