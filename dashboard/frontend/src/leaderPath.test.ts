@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  LEADING_NAMES,
   arcPaths,
   continentName,
   groupAt,
@@ -71,6 +72,8 @@ describe("leader path", () => {
     expect(["EU", "NA", "AS", "SA", "OC", "AF"].map(regionOf)).toEqual(["eu", "na", "as", "sa", "other", "other"]);
     expect(regionOf(null)).toBeNull();
     expect(["OC", "AF", "XX"].map(continentName)).toEqual(["Oceania", "Africa", "XX"]);
+    expect(["EU", "NA", "AS", "SA", "OC", "AF", "AN"].every((code) => LEADING_NAMES.includes(continentName(code) ?? ""))).toBe(true);
+    expect(LEADING_NAMES).toContain("no location");
     expect([0, 0.004, 0.006, null].map(percent)).toEqual(["0%", "<1%", "1%", "—"]);
   });
 
