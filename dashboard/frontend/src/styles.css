@@ -11956,10 +11956,27 @@ body {
   font-weight: 600;
 }
 
-.lp-chip span {
-  color: var(--text-dim);
+.lp-chip-text {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.lp-chip-line {
+  grid-area: 1 / 1;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lp-chip-line.is-sizer {
+  visibility: hidden;
+}
+
+.lp-chip-line > span {
+  margin-left: 6px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
 }
 
 .lp-chip-dot {
@@ -11998,11 +12015,13 @@ body {
 }
 
 .lp-read {
+  flex: 1 1 120px;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
   color: var(--text-dim);
   font-size: 12px;
+  text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -12603,6 +12622,15 @@ body {
 @media (max-width: 699px) {
   .lp-name small {
     display: none;
+  }
+
+  .lp-key {
+    gap: 5px;
+    padding: 0 6px;
+  }
+
+  .lp-read {
+    text-align: left;
   }
 
   .lp-row {

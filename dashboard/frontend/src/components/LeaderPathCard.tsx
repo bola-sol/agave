@@ -3,8 +3,10 @@ import { count, shortKey } from "../format";
 import { LAND_HEIGHT, LAND_PATH, LAND_WIDTH } from "../landPath";
 import {
   GROUP_SCAN,
+  LEADING_NAMES,
   REGIONS,
   REGION_NAMES,
+  REGION_SHORT,
   SLOTS_PER_TURN,
   arcPaths,
   continentName,
@@ -539,16 +541,39 @@ function Tiles({ figures, turn, turns }: { figures: LeaderPathFigures; turn: num
   );
 }
 
+/** The longest count a group shows: turn GROUP_SCAN of 2 × GROUP_SCAN − 2. */
+const WIDEST_TURNS = `· turn ${GROUP_SCAN} of ${2 * GROUP_SCAN - 2} here`;
+
+/** The chip's line over a hidden copy per name at its widest, so the chip keeps one width. */
+function LeadingLine({ name, turns }: { name: string; turns: string }): ReactElement {
+  return (
+    <span className="lp-chip-text">
+      <span className="lp-chip-line">
+        <b>Leading: {name}</b>
+        <span>{turns}</span>
+      </span>
+      {LEADING_NAMES.map((each) => (
+        <span key={each} className="lp-chip-line is-sizer" aria-hidden="true">
+          <b>Leading: {each}</b>
+          <span>{WIDEST_TURNS}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 function RegionKey({
   places,
   pinned,
   onPin,
   onFocus,
+  narrow,
 }: {
   places: Placed[];
   pinned: Region | null;
   onPin: (region: Region) => void;
   onFocus: (region: Region | null) => void;
+  narrow: boolean;
 }): ReactElement {
   const shares = useMemo(() => {
     const total = places.reduce((sum, place) => sum + place.stake, 0) || 1;
@@ -570,19 +595,21 @@ function RegionKey({
           type="button"
           className={`lp-key${pinned === region ? " is-on" : ""}`}
           aria-pressed={pinned === region}
+          aria-label={`${REGION_NAMES[region]} ${percent(share)}`}
+          title={narrow ? REGION_NAMES[region] : undefined}
           style={{ "--lp-c": colour(region) } as CSSProperties}
           onMouseEnter={() => onFocus(region)}
           onMouseLeave={() => onFocus(null)}
           onClick={() => onPin(region)}
         >
           <i className="lp-swatch" />
-          {REGION_NAMES[region]} {percent(share)}
+          {narrow ? REGION_SHORT[region] : REGION_NAMES[region]} {percent(share)}
         </button>
       ))}
       {places.some((place) => place.region === null) && (
-        <span className="lp-key is-static">
+        <span className="lp-key is-static" title={narrow ? "no location" : undefined}>
           <i className="lp-swatch is-unplaced" />
-          no location {percent(shares.unplaced)}
+          {narrow ? "no loc." : "no location"} {percent(shares.unplaced)}
         </span>
       )}
     </div>
@@ -640,12 +667,14 @@ export function LeaderPathCard(): ReactElement {
   const chip = (
     <h2 className="lp-chip" style={{ "--lp-c": colour(current?.region ?? null) } as CSSProperties}>
       <i className="lp-chip-dot" />
-      <b>Leading: {continentName(current?.continent ?? null) ?? "no location"}</b>
-      <span>
-        {now.turn - start >= GROUP_SCAN || end - now.turn >= GROUP_SCAN
-          ? `· ${GROUP_SCAN}+ turns here`
-          : `· turn ${now.turn - start + 1} of ${end - start} here`}
-      </span>
+      <LeadingLine
+        name={continentName(current?.continent ?? null) ?? "no location"}
+        turns={
+          now.turn - start >= GROUP_SCAN || end - now.turn >= GROUP_SCAN
+            ? `· ${GROUP_SCAN}+ turns here`
+            : `· turn ${now.turn - start + 1} of ${end - start} here`
+        }
+      />
     </h2>
   );
 
@@ -673,7 +702,7 @@ export function LeaderPathCard(): ReactElement {
         {ribbonOpen && (
           <>
             <Ribbon epoch={epoch} places={places} now={now} nameOf={nameOf} narrow={narrow} compact={false} />
-            <RegionKey places={places} pinned={pinned} onPin={pin} onFocus={focus} />
+            <RegionKey places={places} pinned={pinned} onPin={pin} onFocus={focus} narrow={narrow} />
             <Tiles figures={reply.figures} turn={now.turn} turns={epoch.turns.length} />
           </>
         )}
