@@ -11925,8 +11925,13 @@ body {
   font-weight: 500;
 }
 
+.lp .card {
+  padding: 0;
+  background: none;
+}
+
 .lp-gathering {
-  margin: 0;
+  margin: 8px 0 0;
   color: var(--text-dim);
   font-size: 13px;
 }
@@ -11935,7 +11940,6 @@ body {
   margin: 0;
   font-weight: 400;
   display: inline-flex;
-  align-self: flex-start;
   align-items: center;
   gap: 8px;
   max-width: 100%;
