@@ -29,7 +29,7 @@ import type { EpochInfo, LeaderPathFigures } from "../types";
 import { useMedia } from "../useMedia";
 import { usePolledRequest } from "../usePolledRequest";
 import { useRequests, useStore } from "../useStore";
-import { Explain, Section } from "./primitives";
+import { Explain } from "./primitives";
 
 /** Inside the server's thirty-second wanted window, as the charts poll. */
 const POLL_MS = 15_000;
@@ -156,12 +156,14 @@ function MapPanel({
   now,
   nameOf,
   pinned,
+  head,
 }: {
   epoch: EpochInfo;
   places: Placed[];
   now: Now;
   nameOf: (key: string) => string;
   pinned: Region | null;
+  head: ReactElement;
 }): ReactElement {
   const [hovered, setHovered] = useState<Dot | null>(null);
   const dots = useMemo(() => mergeDots(places), [places]);
@@ -201,7 +203,7 @@ function MapPanel({
   return (
     <section className="card lp-map-card">
       <div className="lp-card-head">
-        <h3>Where the Next Turns Are</h3>
+        {head}
         <span className="lp-read">{read}</span>
       </div>
       <svg
@@ -608,9 +610,10 @@ export function LeaderPathCard(): ReactElement {
   const ready = reply !== null && epoch !== null && reply.epoch === epoch.epoch && epoch.turns.length > 0;
   if (!ready || completed == null) {
     return (
-      <Section head={<h2 className="fold-title">Leader Path</h2>} label="Leader Path" className="lp-shell">
+      <section className="fold is-open is-fixed lp-shell" aria-label="Leader Path">
+        <h2 className="fold-title">Leader Path</h2>
         <p className="lp-gathering">Gathering where this epoch's leaders sit.</p>
-      </Section>
+      </section>
     );
   }
   const nowSlot = Math.max(epoch.start_slot, Math.min(epoch.end_slot, completed + 1));
@@ -649,7 +652,7 @@ export function LeaderPathCard(): ReactElement {
   const body = (
     <div className="lp" ref={wrap} data-region={regionAttr(current?.region ?? null)} data-focus={pinned ?? undefined}>
       <div className="lp-top">
-        <MapPanel epoch={epoch} places={places} now={now} nameOf={nameOf} pinned={pinned} />
+        <MapPanel epoch={epoch} places={places} now={now} nameOf={nameOf} pinned={pinned} head={chip} />
         <section className="card lp-side">
           <HandoffNow epoch={epoch} places={places} turn={now.turn} nameOf={nameOf} />
           <NextLeaders epoch={epoch} places={places} now={now} nameOf={nameOf} pinned={pinned} onClear={() => setPinned(null)} />
@@ -678,8 +681,8 @@ export function LeaderPathCard(): ReactElement {
     </div>
   );
   return (
-    <Section head={chip} label="Leader Path" className="lp-shell">
+    <section className="fold is-open is-fixed lp-shell" aria-label="Leader Path">
       {body}
-    </Section>
+    </section>
   );
 }
