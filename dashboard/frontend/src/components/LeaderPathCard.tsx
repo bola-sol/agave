@@ -99,8 +99,8 @@ const MapBase = memo(function MapBase({
         const r = dotRadius(dot.stake, most);
         return (
           <circle
-            key={`${dot.xy[0]},${dot.xy[1]},${dot.registered}`}
-            className={`lp-dot${dot.registered ? " is-registered" : ""}`}
+            key={`${dot.xy[0]},${dot.xy[1]}`}
+            className="lp-dot"
             data-r={regionAttr(dot.region)}
             cx={dot.xy[0]}
             cy={dot.xy[1]}
@@ -193,7 +193,6 @@ function MapPanel({
       `${nameOf(leaders[first] ?? "")}${more > 0 ? ` and ${more} more` : ""}`,
       place?.label ?? "",
       `${((hovered.stake / total) * 100).toFixed(1)}% stake`,
-      hovered.registered ? "registered" : "placed by IP",
     ]
       .filter(Boolean)
       .join(" · ");
@@ -584,14 +583,6 @@ function RegionKey({
           no location {percent(shares.unplaced)}
         </span>
       )}
-      <span className="lp-legend">
-        <i className="lp-legend-dot is-registered" />
-        registered
-      </span>
-      <span className="lp-legend">
-        <i className="lp-legend-dot" />
-        placed by IP
-      </span>
     </div>
   );
 }

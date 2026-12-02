@@ -171,7 +171,6 @@ export interface Dot {
   xy: Xy;
   stake: number;
   region: Region | null;
-  registered: boolean;
   /** Leader indexes at this point. */
   leaders: number[];
 }
@@ -181,13 +180,13 @@ export function mergeDots(places: readonly Placed[]): Dot[] {
   const byPoint = new Map<string, Dot>();
   places.forEach((place, at) => {
     if (!place.xy) return;
-    const key = `${place.xy[0]},${place.xy[1]},${place.registered}`;
+    const key = `${place.xy[0]},${place.xy[1]}`;
     const held = byPoint.get(key);
     if (held) {
       held.stake += place.stake;
       held.leaders.push(at);
     } else {
-      byPoint.set(key, { xy: place.xy, stake: place.stake, region: place.region, registered: place.registered, leaders: [at] });
+      byPoint.set(key, { xy: place.xy, stake: place.stake, region: place.region, leaders: [at] });
     }
   });
   return [...byPoint.values()].sort((a, b) => b.stake - a.stake);
