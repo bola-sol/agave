@@ -12752,12 +12752,6 @@ body {
 }
 
 .lp-dot {
-  fill: var(--bg);
-  stroke: var(--lp-c);
-  stroke-width: 1.75;
-}
-
-.lp-dot.is-registered {
   fill: var(--lp-c);
   stroke: var(--bg);
   stroke-width: 1.5;
@@ -13222,28 +13216,6 @@ body {
   background: var(--hatch);
 }
 
-.lp-legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-left: 8px;
-  color: var(--text-dim);
-  font-size: 12px;
-}
-
-.lp-legend-dot {
-  box-sizing: border-box;
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--text-dim);
-  border-radius: 50%;
-}
-
-.lp-legend-dot.is-registered {
-  border: 0;
-  background: var(--text-dim);
-}
-
 .lp-tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -13320,8 +13292,7 @@ body {
 }
 
 @media (max-width: 699px) {
-  .lp-name small,
-  .lp-legend {
+  .lp-name small {
     display: none;
   }
 
