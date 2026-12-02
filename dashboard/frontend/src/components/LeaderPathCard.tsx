@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactElement } from "react";
+import { setFoldsOpen, useFoldOpen } from "../folds";
 import { count, shortKey } from "../format";
 import { LAND_HEIGHT, LAND_PATH, LAND_WIDTH } from "../landPath";
 import {
@@ -541,6 +542,9 @@ function Tiles({ figures, turn, turns }: { figures: LeaderPathFigures; turn: num
   );
 }
 
+/** The Turns by Region strip, folded until opened and remembered after. */
+const RIBBON_FOLD = "leader-path-turns";
+
 /** The longest count a group shows: turn GROUP_SCAN of 2 × GROUP_SCAN − 2. */
 const WIDEST_TURNS = `· turn ${GROUP_SCAN} of ${2 * GROUP_SCAN - 2} here`;
 
@@ -627,7 +631,7 @@ export function LeaderPathCard(): ReactElement {
   const slotNanos = store.get("summary", "observed_slot_duration_nanos") ?? store.get("summary", "estimated_slot_duration_nanos");
   const narrow = useMedia("(max-width: 699px)");
   const [pinned, setPinned] = useState<Region | null>(null);
-  const [ribbonOpen, setRibbonOpen] = useState(true);
+  const ribbonOpen = useFoldOpen(RIBBON_FOLD);
   const wrap = useRef<HTMLDivElement>(null);
   const places = useMemo(() => (reply ? placeLeaders(reply) : []), [reply]);
   useEffect(() => {
@@ -690,7 +694,7 @@ export function LeaderPathCard(): ReactElement {
       <section className={`card lp-ribbon${ribbonOpen ? " is-open" : ""}`}>
         <div className="lp-ribbon-head">
           <h3>
-            <button type="button" className="lp-fold" aria-expanded={ribbonOpen} onClick={() => setRibbonOpen(!ribbonOpen)}>
+            <button type="button" className="lp-fold" aria-expanded={ribbonOpen} onClick={() => setFoldsOpen([RIBBON_FOLD], !ribbonOpen)}>
               <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M9 6l6 6-6 6" />
               </svg>
