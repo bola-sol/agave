@@ -3,6 +3,7 @@ import {
   LEADING_NAMES,
   arcPaths,
   continentName,
+  fitRows,
   groupAt,
   hopText,
   km,
@@ -110,6 +111,13 @@ describe("leader path", () => {
     expect(nextTurns(turns, 0, 9)).toEqual([0, 2, 3, 4, 6, 7]);
     expect(nextTurns(turns, 1, 2)).toEqual([1, 2]);
     expect(nextTurns(turns, 0, 9, (leader) => PLACES[leader]?.region === "eu")).toEqual([0, 2, 3, 7]);
+  });
+
+  it("fits whole Next Leaders rows to the list height", () => {
+    expect(fitRows(30)).toBe(3);
+    expect(fitRows(286)).toBe(9);
+    expect(fitRows(285)).toBe(8);
+    expect(fitRows(414)).toBe(13);
   });
 
   it("draws a hop across the map's edge from both sides", () => {
