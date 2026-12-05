@@ -141,6 +141,14 @@ export function groupAt(turns: readonly number[], places: readonly Placed[], at:
   return [start, end];
 }
 
+/** One Next Leaders row and the gap under it, in px. */
+const ROW_PITCH = 32;
+
+/** Whole Next Leaders rows that fit a list `height` px tall, at least three. */
+export function fitRows(height: number): number {
+  return Math.max(3, Math.floor((height + 2) / ROW_PITCH));
+}
+
 /** Turn indexes from `from` on, a leader's repeat turns folded into its first, up to `limit`. */
 export function nextTurns(
   turns: readonly number[],
