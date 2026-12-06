@@ -12154,8 +12154,60 @@ body {
   fill: none;
 }
 
-/* The request and its toggles keep clear of the close button. */
-.ask-item .ask-head,
+/* Left of the close button, on a card that reads the history. */
+.ask-refresh {
+  position: absolute;
+  top: 10px;
+  right: 42px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.ask-refresh:hover,
+.ask-refresh:focus-visible {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.ask-refresh.is-busy {
+  cursor: default;
+}
+
+.ask-refresh svg {
+  width: 12px;
+  height: 12px;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ask-refresh.is-busy svg {
+    animation: ask-refresh-turn 0.9s linear infinite;
+  }
+
+  @keyframes ask-refresh-turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
+
+/* The request keeps clear of the close button, and beside its toggles of the refresh button too. */
+.ask-item .ask-head {
+  padding-right: 64px;
+}
+
 .ask-item .ask-answer > .ask-asked {
   padding-right: 32px;
 }
@@ -12574,7 +12626,7 @@ body {
   }
 }
 
-/* The toggles always wrap under the request here, below the close button, so only the request
+/* The toggles always wrap under the request here, below the two buttons, so only the request
    keeps clear; a request's own window then fits as a fourth button at 320px. */
 @media (max-width: 400px) {
   .ask-item .ask-head {
@@ -12582,7 +12634,7 @@ body {
   }
 
   .ask-item .ask-head .ask-asked {
-    padding-right: 32px;
+    padding-right: 64px;
   }
 
   .ask-windows button {
