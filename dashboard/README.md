@@ -188,6 +188,9 @@ on a device is not used where the flag is off, and the card offers to forget it.
   A request about our own blocks, or what we earned, is answered from the
   Slots page's block list instead, this epoch, the last or a span of time, with
   the Slots page's leader slot counts and the This epoch card's earnings line.
+  The charts a viewer asked for stay in their own browser until closed, held
+  as the request and how it was read and never the readings, which the page
+  asks the dashboard for again when it loads.
   The request behind it answers anyone who can reach the page, two days back.
 - The machine card shows what is not on chain: the host's memory and the
   validator's share of it, its core count, load, CPU use, governor and swap,

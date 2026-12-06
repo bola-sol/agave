@@ -66,10 +66,10 @@ export type Called = { kind: "answer"; spec: Spec } | { kind: "decline"; reason:
 const SCOPES: readonly Scope[] = ["all", "ours"];
 const WINDOWS: readonly SpecWindow[] = ["past", "this_epoch", "last_epoch", "at_slot"];
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | null {
+export function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | null {
   return typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : null;
 }
 
@@ -132,6 +132,27 @@ export function readCall(call: unknown): Called | null {
       earnings,
       unmatched,
     },
+  };
+}
+
+/** A spec as the answer tool's input, which `readCall` reads back to the same spec. */
+export function specInput(spec: Spec): Record<string, unknown> {
+  return {
+    series: spec.series.map((series) => series.key),
+    scope: spec.scope,
+    window: spec.window,
+    minutes: spec.minutes,
+    slot: spec.slot,
+    operation: spec.operation,
+    thresholds: spec.thresholds.map((held) => ({
+      series: held.series.key,
+      side: held.above ? "above" : "below",
+      inclusive: held.inclusive,
+      value: held.value,
+    })),
+    leader_slots: spec.leaderSlots,
+    earnings: spec.earnings,
+    unmatched: spec.unmatched,
   };
 }
 
