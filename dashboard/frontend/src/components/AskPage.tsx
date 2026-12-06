@@ -15,6 +15,7 @@ import {
   type MouseEvent,
   type PointerEvent,
   type ReactElement,
+  type RefObject,
 } from "react";
 import {
   amount,
@@ -40,7 +41,6 @@ import {
   windowOf,
   WINDOWS,
   windowShort,
-  type AskedWindow,
   type Bins,
   type HostRange,
   type Series,
@@ -77,6 +77,16 @@ import {
 import { fits, forgetKey, saveKey, useViewerKey, type ViewerKey } from "../askKey";
 import { ownerStepper, runLoop, toolRunner, viewerStepper, type Read } from "../askLoop";
 import { anthropic } from "../askProvider";
+import {
+  encodeKept,
+  hostedCharts,
+  MAX_ITEMS,
+  readKept,
+  writeKept,
+  type CardSet,
+  type Charted,
+  type ChartsAnswered,
+} from "../askKept";
 import { readingLine, readsPhrase } from "../askReads";
 import { askModel, useAskModel, type AskModelSnapshot } from "../askModel";
 import {
@@ -107,14 +117,7 @@ import {
   type Pair,
   type PairedBy,
 } from "../askRelate";
-import {
-  readAsLine,
-  readSpec,
-  readTyped,
-  specWindow,
-  type Decline,
-  type Reading,
-} from "../askSpec";
+import { readAsLine, readTyped, type Decline } from "../askSpec";
 import { useBalancesHidden } from "../balances";
 import { clockTime, count, dayText } from "../format";
 import { barIndex, nearestIndex, nearestPoint, stepIndex } from "../askPick";
@@ -126,35 +129,11 @@ import { useRequests } from "../useStore";
 
 type Answered =
   | { kind: "asking"; reading?: string }
-  | {
-      kind: "charts";
-      charts: readonly Charted[];
-      asked: AskedWindow;
-      pickedMillis: number;
-      /** What the request asked for and did not get, or null. */
-      note: string | null;
-      /** What to work out beside the charts; null where it was not read. */
-      operation: Operation | null | "pending";
-      operationMillis: number | null;
-      /** What else the request was read as asking. */
-      reading: Reading;
-      /** The hosted model that read the request, or null for Chrome's. */
-      by: string | null;
-      /** Read on the viewer's own key, from this browser. */
-      yours: boolean;
-      /** What the hosted model read before answering. */
-      reads: readonly Read[];
-    }
+  | ChartsAnswered
   | { kind: "why" }
   | { kind: "none" }
   | { kind: "offtopic" }
   | { kind: "failed"; reason: "timeout" | "model" | HostedFailure };
-
-/** One series of an answer; `closest` when the request names none of its words. */
-interface Charted {
-  series: Series;
-  closest: boolean;
-}
 
 interface Item {
   id: number;
@@ -162,6 +141,23 @@ interface Item {
   answer: Answered;
   /** The hosted model asked, or null for Chrome's. */
   hosted: string | null;
+  /** What the viewer set on the card, kept with it. */
+  set: CardSet;
+  /** Kept from an earlier visit, so read only once scrolled to. */
+  restored: boolean;
+}
+
+/** The chart answers kept in this browser, newest first. */
+function restore(): Item[] {
+  const kept = readKept();
+  return kept.map(({ typed, answer, set }, index) => ({
+    id: kept.length - index,
+    typed,
+    answer,
+    hosted: answer.by,
+    set,
+    restored: true,
+  }));
 }
 
 const EXAMPLES: readonly string[] = [
@@ -170,9 +166,6 @@ const EXAMPLES: readonly string[] = [
   "Total fees over the past 6 hours",
   "CPU use over the past hour",
 ];
-
-/** Older answers fall off the end. */
-const MAX_ITEMS = 20;
 
 /** Earlier questions a hosted model is shown with a new one. */
 const MAX_EARLIER = 3;
@@ -195,8 +188,9 @@ export function AskPage(): ReactElement {
   const mine = allowed ? viewer : null;
   const remote = mine ? mine.model : hosted;
   const [typed, setTyped] = useState("");
-  const [items, setItems] = useState<Item[]>([]);
-  const nextId = useRef(1);
+  const [items, setItems] = useState<Item[]>(restore);
+  const nextId = useRef(items.length + 1);
+  const written = useRef<string | null>(null);
   const stop = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const answers = useRef<HTMLDivElement>(null);
@@ -211,6 +205,13 @@ export function AskPage(): ReactElement {
     askModel.warmFigures();
   }, [nano, remote]);
   useEffect(() => () => stop.current?.abort(), []);
+  // Chart answers are kept until closed; what was restored is already stored.
+  useEffect(() => {
+    const text = encodeKept(items);
+    const before = written.current;
+    written.current = text;
+    if (before !== null && before !== text) writeKept(text);
+  }, [items]);
 
   // Until the operation is read too, so the two prompts of one request never queue behind another's.
   const busy = items.some(
@@ -235,7 +236,7 @@ export function AskPage(): ReactElement {
     nextId.current += 1;
     const settle = settleFor(id);
     const add = (answer: Answered): void =>
-      setItems((held) => [{ id, typed: request, answer, hosted: remote }, ...held].slice(0, MAX_ITEMS));
+      setItems((held) => [{ id, typed: request, answer, hosted: remote, set: {}, restored: false }, ...held].slice(0, MAX_ITEMS));
     setTyped("");
     // Chrome's model cannot read the records, so a cause is answered with a fixed line.
     if (remote === null && asksWhy(request)) {
@@ -288,19 +289,7 @@ export function AskPage(): ReactElement {
         return;
       }
       earlier.current = withEarlier(earlier.current, route, { question: request, read_as: readAsLine(spec) }, MAX_EARLIER);
-      settle({
-        kind: "charts",
-        charts: spec.series.map((series) => ({ series, closest: false })),
-        asked: specWindow(spec),
-        pickedMillis: millis,
-        note: notDrawnNote([], spec.unmatched),
-        operation: spec.operation,
-        operationMillis: millis,
-        reading: readSpec(spec),
-        by: remote,
-        yours: mine !== null,
-        reads: reply.reads,
-      });
+      settle(hostedCharts(spec, remote, mine !== null, reply.reads, millis));
     });
   };
 
@@ -341,6 +330,7 @@ export function AskPage(): ReactElement {
           by: null,
           yours: false,
           reads: [],
+          spec: null,
         });
         return;
       }
@@ -358,6 +348,7 @@ export function AskPage(): ReactElement {
           by: null,
           yours: false,
           reads: [],
+          spec: null,
         });
         return;
       }
@@ -384,6 +375,9 @@ export function AskPage(): ReactElement {
       (button ?? input.current)?.focus();
     });
   };
+
+  const setCard = (id: number, patch: CardSet): void =>
+    setItems((held) => held.map((item) => (item.id === id ? { ...item, set: { ...item.set, ...patch } } : item)));
 
   const submit = (event: FormEvent): void => {
     event.preventDefault();
@@ -442,10 +436,7 @@ export function AskPage(): ReactElement {
       </section>
       <div className="ask-answers" ref={answers}>
         {items.map((item) => (
-          <div key={item.id} className="ask-item" data-item={item.id}>
-            <Answer item={item} />
-            <CloseAnswer id={item.id} onClose={close} />
-          </div>
+          <AnswerItem key={item.id} item={item} onClose={close} onSet={setCard} />
         ))}
       </div>
     </div>
@@ -546,6 +537,62 @@ function CloseAnswer({ id, onClose }: { id: number; onClose: (id: number) => voi
   );
 }
 
+/** Re-reads a card's window up to now. */
+function RefreshAnswer({ busy, reading, onRefresh }: { busy: boolean; reading: boolean; onRefresh: () => void }): ReactElement {
+  return (
+    <button
+      type="button"
+      className={busy && reading ? "ask-refresh is-busy" : "ask-refresh"}
+      aria-label="Refresh this answer"
+      aria-disabled={busy}
+      title="Refresh"
+      onClick={busy ? undefined : onRefresh}
+    >
+      <svg viewBox="0 0 12 12" aria-hidden="true">
+        <path d="M10 6a4 4 0 1 1-1.2-2.85M10 1.5v2.2H7.8" />
+      </svg>
+    </button>
+  );
+}
+
+/** True once the element has come near the screen, and from the start for an eager one. */
+function useSeen(holder: RefObject<HTMLElement | null>, eager: boolean): boolean {
+  const [seen, setSeen] = useState(() => eager || typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    const node = holder.current;
+    if (seen || !node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setSeen(true);
+      },
+      { rootMargin: "200px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [seen, holder]);
+  return seen;
+}
+
+/** One answer with its close button; a kept one reads its history only once scrolled to. */
+function AnswerItem({
+  item,
+  onClose,
+  onSet,
+}: {
+  item: Item;
+  onClose: (id: number) => void;
+  onSet: (id: number, patch: CardSet) => void;
+}): ReactElement {
+  const holder = useRef<HTMLDivElement>(null);
+  const seen = useSeen(holder, !item.restored);
+  return (
+    <div ref={holder} className="ask-item" data-item={item.id}>
+      <Answer item={item} seen={seen} onSet={(patch) => onSet(item.id, patch)} />
+      <CloseAnswer id={item.id} onClose={onClose} />
+    </div>
+  );
+}
+
 function AskDownload({ model }: { model: AskModelSnapshot }): ReactElement | null {
   // The check answers within a frame or two, so a line for it would only flash.
   if (model.state === "checking") return null;
@@ -579,9 +626,9 @@ function AskDownload({ model }: { model: AskModelSnapshot }): ReactElement | nul
   );
 }
 
-function Answer({ item }: { item: Item }): ReactElement {
+function Answer({ item, seen, onSet }: { item: Item; seen: boolean; onSet: (patch: CardSet) => void }): ReactElement {
   const { answer, typed, hosted } = item;
-  if (answer.kind === "charts") return <ScopedAnswer typed={typed} answer={answer} />;
+  if (answer.kind === "charts") return <ScopedAnswer typed={typed} answer={answer} set={item.set} seen={seen} onSet={onSet} />;
   const plain =
     answer.kind === "asking"
       ? hosted === null
@@ -670,12 +717,24 @@ const WAITING: Record<"offline" | "loading" | "empty" | "failed" | "unheld", str
   failed: "The validator did not answer.",
 };
 
-type ChartsAnswered = Extract<Answered, { kind: "charts" }>;
+/** What every card of an answer takes. */
+interface CardProps {
+  typed: string;
+  answer: ChartsAnswered;
+  /** What the viewer set on the card before, which it starts from. */
+  set: CardSet;
+  /** False until the card has come near the screen, and nothing is read before. */
+  seen: boolean;
+  onSet: (patch: CardSet) => void;
+  /** Told of a refresh, where the answer has another side to read again. */
+  onRefresh?: () => void;
+}
 
 type Scope = "ours" | "all";
 
 /** A request our own blocks can answer starts on them when it says so, and either way can switch. */
-function ScopedAnswer({ typed, answer }: { typed: string; answer: ChartsAnswered }): ReactElement {
+function ScopedAnswer(props: CardProps): ReactElement {
+  const { answer, set, onSet } = props;
   const { reading } = answer;
   // A window around a slot is drawn from every leader's blocks, which our block list does not lay out.
   const anchored = answer.asked.slot !== null && answer.asked.slot !== undefined;
@@ -683,14 +742,15 @@ function ScopedAnswer({ typed, answer }: { typed: string; answer: ChartsAnswered
     () => !anchored && (answer.charts.some((chart) => OWN_KEYS.has(chart.series.key)) || reading.production || reading.earned),
     [anchored, answer.charts, reading],
   );
-  const [scope, setScope] = useState<Scope>(() => (ownable && reading.ours ? "ours" : "all"));
-  // Each side is drawn once first shown and kept, so switching back keeps its window and readings.
+  const [scope, setScope] = useState<Scope>(() => (ownable ? (set.scope ?? (reading.ours ? "ours" : "all")) : "all"));
+  // Each side is drawn once first shown and kept until a refresh, so switching back keeps its readings.
   const [shown, setShown] = useState<ReadonlySet<Scope>>(() => new Set([scope]));
   const holder = useRef<HTMLDivElement>(null);
   const switched = useRef(false);
   const choose = (next: Scope): void => {
     switched.current = true;
     setScope(next);
+    onSet({ scope: next });
     setShown((held) => (held.has(next) ? held : new Set([...held, next])));
   };
   // The pressed button of the side now shown takes the focus the other side's button had.
@@ -699,20 +759,22 @@ function ScopedAnswer({ typed, answer }: { typed: string; answer: ChartsAnswered
     switched.current = false;
     holder.current?.querySelector<HTMLButtonElement>(`[data-scope="${scope}"] .ask-scope [aria-pressed="true"]`)?.focus();
   }, [scope]);
+  // The side not shown is dropped, so it reads again when next shown.
+  const onRefresh = (): void => setShown(new Set([scope]));
   const toggle = ownable ? <ScopeToggle scope={scope} onScope={choose} /> : null;
-  if (!ownable) return <ChartsAnswer typed={typed} answer={answer} toggle={null} />;
+  if (!ownable) return <ChartsAnswer {...props} toggle={null} />;
   // With no series, every leader has nothing to draw.
-  if (answer.charts.length === 0) return <OwnAnswer typed={typed} answer={answer} toggle={null} />;
+  if (answer.charts.length === 0) return <OwnAnswer {...props} toggle={null} />;
   return (
     <div ref={holder} className="ask-scoped">
       {shown.has("ours") && (
         <div data-scope="ours" hidden={scope !== "ours"}>
-          <OwnAnswer typed={typed} answer={answer} toggle={toggle} />
+          <OwnAnswer {...props} onRefresh={onRefresh} toggle={toggle} />
         </div>
       )}
       {shown.has("all") && (
         <div data-scope="all" hidden={scope !== "all"}>
-          <ChartsAnswer typed={typed} answer={answer} toggle={toggle} />
+          <ChartsAnswer {...props} onRefresh={onRefresh} toggle={toggle} />
         </div>
       )}
     </div>
@@ -732,15 +794,7 @@ function ScopeToggle({ scope, onScope }: { scope: Scope; onScope: (scope: Scope)
   );
 }
 
-function ChartsAnswer({
-  typed,
-  answer,
-  toggle,
-}: {
-  typed: string;
-  answer: ChartsAnswered;
-  toggle: ReactElement | null;
-}): ReactElement {
+function ChartsAnswer({ typed, answer, set, seen, onSet, onRefresh, toggle }: CardProps & { toggle: ReactElement | null }): ReactElement {
   const { charts, asked, operation, reading } = answer;
   // Asked of our own blocks with nothing they measure: every leader's chart, said so.
   const perSlotAsked = charts.some((chart) => chart.series.source === "slots");
@@ -749,9 +803,10 @@ function ChartsAnswer({
   // Always the live validator: a request for the past hour means the hour up to now.
   const live = useRequests();
   const perSlot = charts.some((chart) => chart.series.source === "slots");
-  const canRead = useCanRead(live, perSlot);
+  const connected = useCanRead(live, perSlot);
+  const canRead = connected && seen;
   // A window and how often it was picked: picking the one shown reads it again.
-  const [pick, setPick] = useState({ millis: asked.millis, turn: 0 });
+  const [pick, setPick] = useState(() => ({ millis: set.window ?? asked.millis, turn: 0 }));
   const { millis } = pick;
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   const drawn = useRef<typeof pick | null>(null);
@@ -899,9 +954,16 @@ function ChartsAnswer({
     return relateOf(pairs, x, y, by, spanLabel(loaded.millis, loaded.anchor?.slot), false);
   }, [read, charts, loaded]);
 
-  const choose = (next: number): void => setPick((held) => ({ millis: next, turn: held.turn + 1 }));
+  const choose = (next: number): void => {
+    setPick((held) => ({ millis: next, turn: held.turn + 1 }));
+    onSet({ window: next });
+  };
+  const refresh = (): void => {
+    setPick((held) => ({ ...held, turn: held.turn + 1 }));
+    onRefresh?.();
+  };
   const own = WINDOWS.some((entry) => entry.millis === asked.millis);
-  const waiting = loaded.state === "ready" ? "empty" : loaded.state === "loading" && !canRead ? "offline" : loaded.state;
+  const waiting = loaded.state === "ready" ? "empty" : loaded.state === "loading" && !connected ? "offline" : loaded.state;
   return (
     <section className="card ask-answer">
       <div className="ask-head">
@@ -961,6 +1023,7 @@ function ChartsAnswer({
           ...(asked.clamped ? ["windows run from 5 minutes to 6 hours"] : []),
         ].join(" · ")}
       </p>
+      <RefreshAnswer busy={loaded.state === "loading"} reading={canRead} onRefresh={refresh} />
     </section>
   );
 }
@@ -1006,15 +1069,16 @@ const EPOCH_WINDOWS: readonly { key: "this" | "last"; label: string }[] = [
 const FEES = SERIES.find((series) => series.key === "fees");
 
 /** Figures over the blocks this validator built and the cluster kept, from the Slots page's list. */
-function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAnswered; toggle: ReactElement | null }): ReactElement {
+function OwnAnswer({ typed, answer, set, seen, onSet, onRefresh, toggle }: CardProps & { toggle: ReactElement | null }): ReactElement {
   const { charts, asked, operation, reading } = answer;
   const live = useRequests();
-  const canRead = useCanRead(live, false);
+  const connected = useCanRead(live, false);
+  const canRead = connected && seen;
   const hasEpoch = useSyncExternalStore(live.subscribe, () => live.get("epoch", "new") !== undefined);
   const balancesHidden = useBalancesHidden();
   // An epoch or window the request named stands; otherwise this epoch.
   const [pick, setPick] = useState<OwnPick>(() => ({
-    window: reading.epoch ?? (asked.given ? asked.millis : "this"),
+    window: set.own ?? reading.epoch ?? (asked.given ? asked.millis : "this"),
     turn: 0,
   }));
   const [loaded, setLoaded] = useState<OwnLoaded>({ state: "loading" });
@@ -1115,9 +1179,16 @@ function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAns
   }
   if (ready && earned && ready.current && !balancesHidden) headlines.push(earningsLine(ready.earnings, ready.epoch));
 
-  const choose = (next: OwnPick["window"]): void => setPick((held) => ({ window: next, turn: held.turn + 1 }));
+  const choose = (next: OwnPick["window"]): void => {
+    setPick((held) => ({ window: next, turn: held.turn + 1 }));
+    onSet({ own: next });
+  };
+  const refresh = (): void => {
+    setPick((held) => ({ ...held, turn: held.turn + 1 }));
+    onRefresh?.();
+  };
   const named = asked.given && !WINDOWS.some((entry) => entry.millis === asked.millis);
-  const waiting = loaded.state === "failed" ? WAITING.failed : canRead ? WAITING.loading : WAITING.offline;
+  const waiting = loaded.state === "failed" ? WAITING.failed : connected ? WAITING.loading : WAITING.offline;
   return (
     <section className="card ask-answer">
       <div className="ask-head">
@@ -1187,6 +1258,7 @@ function OwnAnswer({ typed, answer, toggle }: { typed: string; answer: ChartsAns
           .filter(Boolean)
           .join(" · ")}
       </p>
+      <RefreshAnswer busy={loaded.state === "loading"} reading={canRead} onRefresh={refresh} />
     </section>
   );
 }
@@ -1647,7 +1719,8 @@ function along(value: number, axis: Axis): number {
 function modelLine({ pickedMillis, operation, operationMillis, by, yours, reads }: ChartsAnswered): string {
   const seconds = (millis: number): string => `${(millis / 1000).toFixed(1)} s`;
   if (by !== null) {
-    const read = reads.length > 0 ? `, after reading ${readsPhrase(reads)}` : "";
+    const phrase = readsPhrase(reads);
+    const read = phrase ? `, after reading ${phrase}` : "";
     return `sent to Anthropic${yours ? " with your key" : ""} and read by ${modelName(by)} in ${seconds(pickedMillis)}${read}`;
   }
   if (operation === "pending") return `series chosen by Chrome's built-in model in ${seconds(pickedMillis)} · reading the operation…`;

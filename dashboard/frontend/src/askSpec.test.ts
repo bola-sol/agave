@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { SERIES } from "./ask";
 import { HOSTED_OPERATIONS } from "./askFigures";
 import copy from "../../src/ask_request.json";
-import { hostedRequest, READ_TOOLS, readAsLine, readCall, readSpec, readTyped, specWindow, type Spec } from "./askSpec";
+import { hostedRequest, READ_TOOLS, readAsLine, readCall, readSpec, readTyped, specInput, specWindow, type Spec } from "./askSpec";
 
 const key = (name: string) => {
   const found = SERIES.find((series) => series.key === name);
@@ -156,6 +156,28 @@ describe("readAsLine", () => {
       thresholds: [{ series: "fees", side: "above", inclusive: true, value: 0.5 }],
     });
     expect(readAsLine(spec)).toBe("fees; our blocks; last epoch; total; fees >= 0.5");
+  });
+});
+
+describe("specInput", () => {
+  it("reads back to the same spec", () => {
+    const specs = [
+      answered({
+        series: ["fees", "replay"],
+        scope: "ours",
+        window: "last_epoch",
+        minutes: null,
+        operation: "when_above",
+        thresholds: [{ series: "fees", side: "below", inclusive: true, value: 0.5 }],
+        earnings: true,
+        unmatched: true,
+      }),
+      answered({ series: ["shreds"], window: "at_slot", slot: 380_000_000, minutes: 10, operation: "mean" }),
+      answered({ series: [], leader_slots: true, minutes: null, window: "this_epoch" }),
+    ];
+    for (const spec of specs) {
+      expect(readCall({ name: "answer", input: specInput(spec) })).toEqual({ kind: "answer", spec });
+    }
   });
 });
 
