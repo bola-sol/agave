@@ -3734,20 +3734,29 @@ body {
   margin-top: 2px;
 }
 
-/* The slot search in the space left of the averages. Their labels share one column, wide enough for
-   "Mean × clear", so the three start together; the figures keep the list's columns. */
+/* The search in the space left of the averages, growing down beside all three before it adds height.
+   Their labels share one column, wide enough for "Mean × clear", so the three start together; the
+   figures keep the list's columns. */
 @media (min-width: 701px) {
   .produced-top {
     display: grid;
     grid-template-columns: minmax(0, 1fr) max-content;
+    grid-template-rows: auto auto auto 1fr;
     column-gap: 24px;
     border-bottom: 1px solid var(--border);
   }
 
-  .produced-top > .schedule-search {
-    grid-area: 1 / 1;
-    align-self: center;
-    width: 100%;
+  .produced-search {
+    grid-area: 1 / 1 / -1 / 2;
+    align-self: start;
+    min-width: 0;
+    padding-bottom: 4px;
+  }
+
+  /* The box narrows with the page; its list keeps room for its rows. */
+  .produced-search .schedule-suggest {
+    right: auto;
+    width: max(100%, min(560px, 100vw - 48px));
   }
 
   .produced-top > .produced-averages {
@@ -3756,7 +3765,7 @@ body {
     justify-content: end;
   }
 
-  .produced-top > .produced-averages:nth-of-type(2) {
+  .produced-top > .produced-averages:nth-last-child(2) {
     grid-row: 2;
   }
 
@@ -3772,10 +3781,28 @@ body {
     display: contents;
   }
 
-  .produced-top > .schedule-search {
-    max-width: none;
+  .produced-search {
     margin-bottom: 8px;
   }
+}
+
+.produced-search > .schedule-from {
+  margin: 4px 0 0 4px;
+}
+
+/* Beside the averages the box can be narrower than a pill, which then wraps inside. */
+.produced-search .schedule-pill {
+  border-radius: 12px;
+  white-space: normal;
+}
+
+.produced-search .schedule-pill:has(.schedule-pill-op) {
+  flex-wrap: wrap;
+}
+
+/* A placeholder too long for the box ends in an ellipsis. */
+.produced-search .schedule-search {
+  text-overflow: ellipsis;
 }
 
 .produced-avg-label {
