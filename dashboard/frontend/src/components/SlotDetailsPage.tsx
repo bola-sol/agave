@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type ReactElement } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type ReactElement, type RefObject } from "react";
+import { blockMatches, blockParams, slotDigits, type BlockOffered, type BlockSearch } from "../blockSyntax";
 import { blockStamp, blockTime, bytes, count, micros, percent, shortKey, sol, units } from "../format";
 import {
   blockSummary,
@@ -20,6 +21,7 @@ import {
 } from "../produced";
 import { PENDING_FEES } from "../feePayers";
 import { epochOf } from "../schedule";
+import { hasRange, rangeBounds } from "../scheduleConditions";
 import { jitoShare, ourShare } from "../tips";
 import type {
   BlockCertificate,
@@ -51,6 +53,7 @@ import {
 } from "../slotDetail";
 import type { WaterfallRow } from "../waterfall";
 import { BlockFeeTables } from "./BlockFeeTables";
+import { BlockSearchBox } from "./BlockSearchBox";
 import { Copyable } from "./Copyable";
 import { IpAddress } from "./IpAddress";
 import { FeePayersFold } from "./FeePayersFold";
@@ -72,14 +75,14 @@ function figuresFrom(requests: Store) {
 
 export function SlotDetailsPage({
   slot: open,
-  query,
+  search,
   onSlot,
-  onQuery,
+  onSearch,
 }: {
   slot: number | null;
-  query: string;
+  search: BlockSearch;
   onSlot: (slot: number | null) => void;
-  onQuery: (query: string) => void;
+  onSearch: (next: BlockSearch) => void;
 }): ReactElement {
   const store = useStore();
   const requests = useRequests();
@@ -157,24 +160,28 @@ export function SlotDetailsPage({
     [index, revision, isLive, pastBlocks, pastTurns, pastFloor, tipAt],
   );
   const heads = useMemo(() => [...shown.heads.values()], [shown]);
-  const summary = useMemo(() => blockSummary(heads, rates), [heads, rates]);
+  const { query, since, until, blocks } = search;
+  const digits = slotDigits(query);
+  const epochKey = epoch ? `${epoch.epoch}:${epoch.start_slot}:${epoch.slots_in_epoch}` : "";
+  const range = useMemo(() => rangeBounds(since, until, epoch, Date.now()), [since, until, epochKey]);
+  const filtered = digits !== "" || hasRange(range) || blocks.length > 0;
+  const matched = useMemo(
+    () => (filtered ? heads.filter((head) => blockMatches(head, digits, range, blocks, rates)) : heads),
+    [heads, filtered, digits, range, blocks, rates],
+  );
+  const summary = useMemo(() => blockSummary(matched, rates), [matched, rates]);
   const totals = useMemo(() => epochTotals(heads, (slot) => epochOf(epoch, slot), rates), [heads, epoch, rates]);
   const countsByEpoch = useMemo(
     () => new Map((slotCounts ?? []).map((counts) => [counts.epoch, counts])),
     [slotCounts],
   );
   const turnBySlot = useMemo(() => turnOf(shown.turns.values()), [shown]);
-  const ordered = useMemo(
+  const keys = useMemo(
     () =>
       sort
-        ? sortBlocks(heads, sort.key, sort.dir, rates).map((head) => head.slot)
-        : heads.map((head) => head.slot).sort((a, b) => b - a),
-    [heads, sort, rates],
-  );
-  const needle = query.replace(/,/g, "").trim();
-  const keys = useMemo(
-    () => (needle ? ordered.filter((slot) => String(slot).includes(needle)) : ordered),
-    [ordered, needle],
+        ? sortBlocks(matched, sort.key, sort.dir, rates).map((head) => head.slot)
+        : matched.map((head) => head.slot).sort((a, b) => b - a),
+    [matched, sort, rates],
   );
   const position = useMemo(() => new Map(keys.map((slot, at) => [slot, at])), [keys]);
 
@@ -188,6 +195,13 @@ export function SlotDetailsPage({
     }
     return [low, high];
   }, [heads]);
+  const offered = useMemo(
+    (): BlockOffered => ({
+      epochs: [...totals].map(([held, { blocks }]) => [held, blocks] as const).sort((a, b) => b[0] - a[0]),
+      newest,
+    }),
+    [totals, newest],
+  );
   const firstEpoch = oldest === null ? null : epochOf(epoch, oldest);
   const lastEpoch = newest === null ? null : epochOf(epoch, newest);
   // Means on an epoch's row only beside another epoch's; with one, the Mean row says the same.
@@ -278,23 +292,18 @@ export function SlotDetailsPage({
   }
 
   const held = count(heads.length);
-  const scope = reading
-    ? `the ${held} blocks read so far`
-    : `the ${held} blocks held${epochs === null ? "" : `, ${epochs}`}`;
+  const scope = filtered
+    ? `the ${count(keys.length)} of ${held} blocks ${reading ? "read so far" : "held"} that match`
+    : reading
+      ? `the ${held} blocks read so far`
+      : `the ${held} blocks held${epochs === null ? "" : `, ${epochs}`}`;
 
   return (
     <section className="slot-details">
       <div className="produced">
         {/* The search sits in the space left of the figures, which keep their columns. */}
         <div className="produced-top">
-          <input
-            type="search"
-            className="schedule-search"
-            value={query}
-            placeholder="Slot number"
-            aria-label="Filter the blocks by slot number"
-            onChange={(event) => onQuery(event.target.value)}
-          />
+          <BlockSearchBox search={search} offered={offered} onSearch={onSearch} />
           <SummaryRows
             summary={summary}
             scope={scope}
@@ -307,6 +316,8 @@ export function SlotDetailsPage({
       </div>
       <div className="produced-list" ref={list}>
         <ScrollTop scroller={list} />
+        <TopOnChange of={`${digits}|${since}|${until}|${blockParams(blocks).join("&")}`} scroller={list} />
+        {keys.length === 0 && <div className="list-empty">no block matches.</div>}
         <VirtualList
           keys={keys}
           sizeClass={sizeClass}
@@ -318,7 +329,8 @@ export function SlotDetailsPage({
       </div>
       <div className="card-footnote">
         {open !== null && !shown.heads.has(open) && !reading && <>Slot {count(open)} is not among the blocks held. </>}
-        {needle && `${count(keys.length)} of ${held} blocks match. `}
+        {filtered && `${count(keys.length)} of ${held} blocks match. `}
+        {open !== null && shown.heads.has(open) && !position.has(open) && `Slot ${count(open)} is open but does not match. `}
         {reading && index.held !== null && `Reading back ${held} of ${count(index.held)}. `}
         {index.failed && "The validator stopped answering before every block was read. "}
         {shown.missingBefore !== null && `${missingText(epochOf(epoch, shown.missingBefore), shown.missingBefore)} `}
@@ -330,6 +342,17 @@ export function SlotDetailsPage({
       </div>
     </section>
   );
+}
+
+/** Takes a list to its top when `of` changes; drawn before the list, whose own scrolling follows. */
+function TopOnChange({ of, scroller }: { of: string; scroller: RefObject<HTMLElement | null> }): null {
+  const was = useRef(of);
+  useLayoutEffect(() => {
+    if (was.current === of) return;
+    was.current = of;
+    if (scroller.current) scroller.current.scrollTop = 0;
+  }, [of, scroller]);
+  return null;
 }
 
 function missingText(epoch: number | null, slot: number): string {
