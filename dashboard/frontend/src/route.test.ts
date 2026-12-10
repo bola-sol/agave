@@ -40,6 +40,7 @@ describe("readRoute", () => {
       since: "",
       until: "",
       where: [],
+      blocks: [],
     });
     expect(readRoute("/schedule?from=08%3A00&only=slow,left_out")).toEqual({
       ...HOME,
@@ -55,6 +56,22 @@ describe("readRoute", () => {
     expect(readRoute("/gossip?q=Jito&ours")).toEqual({ ...HOME, page: "gossip" });
     expect(readRoute("/cluster?q=x")).toEqual({ ...HOME, page: "cluster" });
     expect(readRoute("/schedule?q=100%").query).toBe("100%");
+  });
+
+  it("keeps the slot page's filters to the slot page", () => {
+    const search = "q=826&since=epoch+1099&duration=over-400&earned=over-0.01";
+    expect(readRoute(`/slots?${search}`)).toEqual({
+      ...HOME,
+      page: "slots",
+      query: "826",
+      since: "epoch 1099",
+      blocks: [
+        { key: "duration", op: "gt", value: 400 },
+        { key: "earned", op: "gt", value: 0.01 },
+      ],
+    });
+    expect(readRoute(`/schedule?${search}`).blocks).toEqual([]);
+    expect(readRoute(`/schedule?${search}`).where).toEqual([{ field: "duration", op: "gt", value: 400, values: [] }]);
   });
 
   it("reads conditions from their keys, in order", () => {
@@ -75,6 +92,18 @@ describe("routeAddress", () => {
       { ...HOME, page: "slots", slot: 12 },
       { ...HOME, page: "slots", slot: 12, query: "1 2" },
       { ...HOME, page: "slots", query: "9+1" },
+      {
+        ...HOME,
+        page: "slots",
+        slot: 12,
+        query: "826",
+        since: "epoch 1099",
+        until: "Nov 2 08:00",
+        blocks: [
+          { key: "duration", op: "gt", value: 400 },
+          { key: "earned", op: "le", value: 0.01 },
+        ],
+      },
       { ...HOME, page: "schedule" },
       { ...HOME, page: "schedule", query: "a b&c", ours: true },
       { ...HOME, page: "schedule", ours: true },
