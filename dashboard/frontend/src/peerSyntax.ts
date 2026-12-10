@@ -18,8 +18,8 @@ import {
   byPart,
   byStart,
   byWord,
-  EXPRESSION,
   OPS,
+  readExpressions,
   splitValues,
   suggestValues,
   suggestWord,
@@ -225,25 +225,7 @@ function readExpression(name: string, op: string, value: string, not: boolean, o
 
 /** Reads the box: expressions become filters, the rest searches. */
 export function readPeerSearch(text: string, offered: PeerOffered): PeerRead {
-  const words: string[] = [];
-  const filters: PeerFiltered[] = [];
-  const errors: string[] = [];
-  let cursor = 0;
-  for (const match of text.matchAll(EXPRESSION)) {
-    const at = match.index + (match[1]?.length ?? 0);
-    // Inside the value before it, as in a quoted name.
-    if (at < cursor) continue;
-    words.push(text.slice(cursor, at));
-    const end = match.index + match[0].length;
-    // A quoted run can hold spaces, and what looks like an expression.
-    const value = /^(?:"[^"]*"?|[^\s"])*/.exec(text.slice(end))?.[0] ?? "";
-    cursor = end + value.length;
-    const read = readExpression(match[3] ?? "", match[4] ?? "", value, match[2] === "-", offered);
-    if (typeof read === "string") errors.push(read);
-    else filters.push(...read);
-  }
-  words.push(text.slice(cursor));
-  return { words: words.join(" ").trim().replace(/\s+/g, " "), filters, errors };
+  return readExpressions(text, ({ name, op, not }, value) => readExpression(name, op, value, not, offered));
 }
 
 /** Filters taken in: a condition replaces any on the same key and comparison. */
