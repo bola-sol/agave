@@ -2,6 +2,7 @@
  *  `/schedule?country=DE&duration=over-400`. */
 
 import { useCallback, useLayoutEffect, useState, type MouseEvent } from "react";
+import { blockParams, readBlockParams, type BlockCondition } from "./blockSyntax";
 import {
   conditionParams,
   decodeConditions,
@@ -25,11 +26,13 @@ export interface Route {
   from: string;
   /** The schedule's filters. */
   only: readonly Only[];
-  /** The schedule's range, each end as typed. */
+  /** The schedule's or the slot page's range, each end as typed. */
   since: string;
   until: string;
   /** The schedule's column conditions. */
   where: readonly Condition[];
+  /** The slot page's conditions. */
+  blocks: readonly BlockCondition[];
 }
 
 export const HOME: Route = {
@@ -42,6 +45,7 @@ export const HOME: Route = {
   since: "",
   until: "",
   where: [],
+  blocks: [],
 };
 
 /** An address's query as keys and undecoded values, a bare key holding "". */
@@ -64,17 +68,19 @@ export function readRoute(address: string): Route {
   const params = readParams(search);
   const raw = (key: string): string | null => params.find(([held]) => held === key)?.[1] ?? null;
   const text = (key: string): string => decodeValue(raw(key) ?? "");
+  // Only these pages keep their search in the address.
+  const searched = page === "slots" || page === "schedule";
   return {
     page,
     slot: page === "slots" && rest !== undefined && /^\d+$/.test(rest) ? Number(rest) : null,
-    // Only these pages keep their search in the address.
-    query: page === "slots" || page === "schedule" ? text("q") : "",
+    query: searched ? text("q") : "",
     ours: page === "schedule" && raw("ours") !== null,
     from: page === "schedule" ? text("from") : "",
     only: page === "schedule" ? readOnly(text("only")) : [],
-    since: page === "schedule" ? text("since") : "",
-    until: page === "schedule" ? text("until") : "",
+    since: searched ? text("since") : "",
+    until: searched ? text("until") : "",
     where: page === "schedule" ? [...decodeConditions(text("where")), ...readConditionParams(params)] : [],
+    blocks: page === "slots" ? readBlockParams(params) : [],
   };
 }
 
@@ -88,7 +94,11 @@ export function routeAddress(route: Route): string {
     case "overview":
       return "/";
     case "slots":
-      return withSearch(route.slot === null ? "/slots" : `/slots/${route.slot}`, { q: route.query });
+      return withSearch(
+        route.slot === null ? "/slots" : `/slots/${route.slot}`,
+        { q: route.query, since: route.since, until: route.until },
+        blockParams(route.blocks),
+      );
     case "schedule":
       return withSearch(
         "/schedule",

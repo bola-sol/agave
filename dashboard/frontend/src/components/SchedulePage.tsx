@@ -72,6 +72,7 @@ import {
   nextOp,
   NO_RANGE,
   rangeBounds,
+  rangeLabel,
   ready,
   toServer,
   type Condition,
@@ -1065,7 +1066,7 @@ export function SchedulePage({
     onFilter({ query: "", since: "", until: "", where: [], from: "", only: [] });
   };
 
-  const rangeText = since && until ? `From ${since} to ${until}` : since ? `From ${since} on` : until ? `Up to ${until}` : "";
+  const rangeText = rangeLabel(since, until);
   const pills: Pill[] = [
     ...(jump ? [{ kind: "plain", key: "at", label: `At ${jumpText(jump)}`, onRemove: backToLive } as const] : []),
     ...(rangeText

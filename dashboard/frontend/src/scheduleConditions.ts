@@ -141,12 +141,24 @@ export function decodeValue(text: string): string {
   }
 }
 
+/** A comparison in the address: `over-400`. */
+export function numberParam(op: Op, value: number | string | null): string {
+  return `${OP_WORDS[op] ?? "is"}-${value}`;
+}
+
+/** The comparison an address's undecoded value holds, its number as text. */
+export function readNumberParam(raw: string): { op: Op; number: string } | null {
+  const [, word, number] = /^([a-z]+)-(.+)$/.exec(decodeValue(raw)) ?? [];
+  const op = NUMBER_OPS.find((held) => OP_WORDS[held] === word);
+  return op && number ? { op, number } : null;
+}
+
 /** In the address: `duration=over-400`, `country=DE,NL`, `not-client=Agave`. */
 export function conditionParams(conditions: readonly Condition[]): string[] {
   return conditions.filter(ready).map((condition) => {
     if (!FIELDS[condition.field].list) {
       const value = condition.field === "gap" ? gapText(condition.value ?? 0) : condition.value;
-      return `${condition.field}=${OP_WORDS[condition.op] ?? "is"}-${value}`;
+      return `${condition.field}=${numberParam(condition.op, value)}`;
     }
     const values = condition.values.map((value) => encodeValue(value).replace(/,/g, "%2C")).join(",");
     return `${condition.op === "is_not" ? "not-" : ""}${condition.field}=${values}`;
@@ -165,10 +177,10 @@ export function readConditionParams(params: readonly (readonly [key: string, raw
       if (values.length > 0) read.push({ field, op: not ? "is_not" : "is", value: null, values });
       continue;
     }
-    const [, word, number = ""] = /^([a-z]+)-(.+)$/.exec(decodeValue(raw)) ?? [];
-    const op = NUMBER_OPS.find((held) => OP_WORDS[held] === word);
-    const value = field === "gap" ? parseGap(number) : Number(number);
-    if (!not && op && number !== "" && value !== null && Number.isFinite(value)) read.push({ field, op, value, values: [] });
+    const param = readNumberParam(raw);
+    if (not || !param) continue;
+    const value = field === "gap" ? parseGap(param.number) : Number(param.number);
+    if (value !== null && Number.isFinite(value)) read.push({ field, op: param.op, value, values: [] });
   }
   return read;
 }
@@ -430,8 +442,15 @@ export function hasRange(range: RangeBounds): boolean {
   return Object.values(range).some((value) => value !== null);
 }
 
-/** Whether a live slot lies inside the range. */
-export function inRange(range: RangeBounds, entry: SlotEntry): boolean {
+/** A range's two ends as a pill says them; "" for none. */
+export function rangeLabel(since: string, until: string): string {
+  if (since && until) return `From ${since} to ${until}`;
+  if (since) return `From ${since} on`;
+  return until ? `Up to ${until}` : "";
+}
+
+/** Whether a slot lies inside the range. */
+export function inRange(range: RangeBounds, entry: Pick<SlotEntry, "slot" | "time_millis">): boolean {
   if (range.from_slot !== null && entry.slot < range.from_slot) return false;
   if (range.to_slot !== null && entry.slot > range.to_slot) return false;
   const time = entry.time_millis;
