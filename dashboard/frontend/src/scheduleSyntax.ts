@@ -98,10 +98,17 @@ export interface Offered {
   names: readonly string[];
 }
 
+/** A range's two ends as typed, either open. */
+export interface RangeFilter {
+  kind: "range";
+  since: string;
+  until: string;
+}
+
 export type Filter =
   | { kind: "condition"; condition: Condition }
   | { kind: "only"; only: Only }
-  | { kind: "range"; since: string; until: string }
+  | RangeFilter
   | { kind: "at"; text: string };
 
 export interface ReadSearch {
@@ -223,14 +230,14 @@ function isChips(offered: Offered): [name: string, only: Only][] {
 }
 
 /** A range's two ends, either open, each a slot or a time; null where an end cannot be read. */
-function readRange(text: string, now: number): Filter | null {
+export function readRange(text: string, now: number): RangeFilter | null {
   const [since = "", until = "", extra] = text.split("..").map((end) => end.trim());
   if (extra !== undefined || (!since && !until)) return null;
   if ((since && !parseJump(since, now)) || (until && !parseJump(until, now))) return null;
   return { kind: "range", since, until };
 }
 
-function readEpochs(text: string): Filter | null {
+export function readEpochs(text: string): RangeFilter | null {
   const match = /^(\d+)(?:\.\.(\d+))?$/.exec(text);
   if (!match) return null;
   return { kind: "range", since: `epoch ${match[1]}`, until: `epoch ${match[2] ?? match[1]}` };
@@ -242,7 +249,7 @@ function readSpaced(key: Key, text: string, now: number): Filter | null {
   return parseJump(text, now) ? { kind: "at", text } : null;
 }
 
-const SPACED_HELP: Readonly<Record<string, string>> = {
+export const SPACED_HELP: Readonly<Record<string, string>> = {
   range: "a slot or time at each end, e.g. time:08:00..09:30 or slot:1000..",
   epoch: "an epoch number, e.g. epoch:1076 or epoch:1074..1076",
   at: "a slot or time, e.g. at:08:00 or at:Nov 2 08:00",
