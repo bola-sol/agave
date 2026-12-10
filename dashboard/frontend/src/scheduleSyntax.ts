@@ -83,7 +83,7 @@ const UNITS = /\s*(ms|sol|cu|%)$/i;
 export const OPS: Readonly<Record<string, Op>> = { ">": "gt", ">=": "ge", "≥": "ge", "<": "lt", "<=": "le", "≤": "le", "=": "eq", ":": "eq" };
 
 /** An expression's start: an optional `-`, a name, then its comparison. */
-export const EXPRESSION = /(^|\s)(-?)([a-z]+)(>=|<=|≥|≤|>|<|=|:)/gi;
+const EXPRESSION = /(^|\s)(-?)([a-z]+)(>=|<=|≥|≤|>|<|=|:)/gi;
 
 /** What the validator and this page offer to filter on. */
 export interface Offered {
@@ -248,8 +248,25 @@ const SPACED_HELP: Readonly<Record<string, string>> = {
   at: "a slot or time, e.g. at:08:00 or at:Nov 2 08:00",
 };
 
-/** Reads the box: expressions become filters, the rest searches by name, key or slot. */
-export function readSearch(text: string, offered: Offered, now: number): ReadSearch {
+export interface TypedExpression {
+  name: string;
+  op: string;
+  /** Led by a "-". */
+  not: boolean;
+}
+
+/** A key whose value can hold spaces, as a time does; `help` says what it needs. */
+export interface SpacedKey<F> {
+  read: (value: string) => F | null;
+  help: string;
+}
+
+/** Splits a search box's text into its expressions, each read by `read` into filters or why it cannot be, and the words left over. */
+export function readExpressions<F>(
+  text: string,
+  read: (typed: TypedExpression, value: string) => readonly F[] | string,
+  spacedKey: (name: string) => SpacedKey<F> | null = () => null,
+): { words: string; filters: F[]; errors: string[] } {
   const starts = [...text.matchAll(EXPRESSION)].map((match) => ({
     at: match.index + (match[1]?.length ?? 0),
     end: match.index + match[0].length,
@@ -258,59 +275,56 @@ export function readSearch(text: string, offered: Offered, now: number): ReadSea
     op: match[4] ?? "",
   }));
   const words: string[] = [];
-  const filters: Filter[] = [];
+  const filters: F[] = [];
   const errors: string[] = [];
   let cursor = 0;
   starts.forEach((start, at) => {
     // Inside the value before it, as in a quoted name.
     if (start.at < cursor) return;
     words.push(text.slice(cursor, start.at));
-    const limit = starts[at + 1]?.at ?? text.length;
-    const rest = text.slice(start.end, limit);
-    const key = keyNamed(start.name);
-    // Times hold spaces: the longest run of words that reads, the rest searched for.
-    if (key && (key.kind === "range" || key.kind === "epoch" || key.kind === "at")) {
-      const parts = rest.trim().split(/\s+/).filter(Boolean);
-      for (let count = parts.length; count > 0; count -= 1) {
-        const read = readSpaced(key, parts.slice(0, count).join(" "), now);
-        if (read) {
-          filters.push(read);
-          words.push(parts.slice(count).join(" "));
-          cursor = limit;
-          return;
-        }
-      }
-      errors.push(`${key.name} needs ${SPACED_HELP[key.kind] ?? "a value"}.`);
+    const spaced = spacedKey(start.name);
+    // The longest run of words that reads, the rest searched for.
+    if (spaced) {
+      const limit = starts[at + 1]?.at ?? text.length;
+      const parts = text.slice(start.end, limit).trim().split(/\s+/).filter(Boolean);
       cursor = limit;
+      for (let count = parts.length; count > 0; count -= 1) {
+        const filter = spaced.read(parts.slice(0, count).join(" "));
+        if (filter === null) continue;
+        filters.push(filter);
+        words.push(parts.slice(count).join(" "));
+        return;
+      }
+      errors.push(spaced.help);
       return;
     }
     // A quoted run can hold spaces, and what looks like an expression.
     const value = /^(?:"[^"]*"?|[^\s"])*/.exec(text.slice(start.end))?.[0] ?? "";
     cursor = start.end + value.length;
-    if (!key) {
-      errors.push(`No filter named ${start.name}.`);
-      return;
-    }
-    if (!keyOffered(key, offered)) {
-      errors.push(`${key.name} is not offered by this validator.`);
-      return;
-    }
-    if (key.kind === "number") {
-      if (start.not) {
-        errors.push(`Only name, client, version, geo, leader and voted take a leading "-".`);
-        return;
-      }
-      const read = readNumber(key, start.op, value);
-      if (typeof read === "string") errors.push(read);
-      else filters.push(read);
-      return;
-    }
-    const read = readList(key, start.op, value, start.not, offered);
-    if (typeof read === "string") errors.push(read);
-    else filters.push(...read);
+    const result = read(start, value);
+    if (typeof result === "string") errors.push(result);
+    else filters.push(...result);
   });
   words.push(text.slice(cursor));
   return { words: words.join(" ").trim().replace(/\s+/g, " "), filters, errors };
+}
+
+/** Reads the box: expressions become filters, the rest searches by name, key or slot. */
+export function readSearch(text: string, offered: Offered, now: number): ReadSearch {
+  const read = ({ name, op, not }: TypedExpression, value: string): Filter[] | string => {
+    const key = keyNamed(name);
+    if (!key) return `No filter named ${name}.`;
+    if (!keyOffered(key, offered)) return `${key.name} is not offered by this validator.`;
+    if (key.kind !== "number") return readList(key, op, value, not, offered);
+    if (not) return `Only name, client, version, geo, leader and voted take a leading "-".`;
+    const filter = readNumber(key, op, value);
+    return typeof filter === "string" ? filter : [filter];
+  };
+  return readExpressions(text, read, (name) => {
+    const key = keyNamed(name);
+    const help = key && SPACED_HELP[key.kind];
+    return key && help ? { read: (value) => readSpaced(key, value, now), help: `${key.name} needs ${help}.` } : null;
+  });
 }
 
 export interface Suggestion {
