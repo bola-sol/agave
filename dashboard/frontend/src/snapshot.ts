@@ -1,6 +1,9 @@
 
 import { count, duration } from "./format";
-import type { Snapshots, SnapshotWritten } from "./types";
+import type { SnapshotArchive, Snapshots, SnapshotWritten } from "./types";
+
+/** A due snapshot with no archive this long after is taken as skipped. */
+const PREPARING_MILLIS = 120_000;
 
 export interface SnapshotLine {
   detail: string;
@@ -36,7 +39,33 @@ export function snapshotLine(
     parts.push(agoLabel(Math.max(0, nowMillis - newest.written_millis)));
   }
   if (snapshots.incremental && snapshots.full) parts.push(`full ${count(snapshots.full.slot)}`);
-  return { detail: parts.join(" · "), title: nextDue(snapshots, blockHeight, slotMillis) };
+  const writing = snapshotWriting(snapshots, nowMillis);
+  let title: string | undefined;
+  if (writing !== null) title = sentence(writing);
+  else if (preparing(snapshots, newest, nowMillis, blockHeight, slotMillis)) title = "Preparing the next snapshot.";
+  else title = nextDue(snapshots, blockHeight, slotMillis);
+  return { detail: parts.join(" · "), title };
+}
+
+/** The validator roots, flushes and cleans for several seconds before it stages a file. */
+function preparing(
+  snapshots: Snapshots,
+  newest: SnapshotArchive,
+  nowMillis: number | undefined,
+  blockHeight: number | undefined,
+  slotMillis: number | undefined,
+): boolean {
+  if (nowMillis === undefined || blockHeight === undefined || slotMillis === undefined) return false;
+  const interval = snapshots.incremental_interval ?? snapshots.full_interval;
+  if (interval === null || newest.written_millis === null) return false;
+  const sinceDue = (blockHeight % interval) * slotMillis;
+  // The archive before the one due is an interval old; half of one absorbs the estimate's error.
+  const landed = nowMillis - newest.written_millis < sinceDue + (interval * slotMillis) / 2;
+  return sinceDue < PREPARING_MILLIS && !landed;
+}
+
+function sentence(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
 
 function nextDue(
@@ -52,8 +81,7 @@ function nextDue(
   const clauses = [due("incremental", snapshots.incremental_interval), due("full", snapshots.full_interval)]
     .filter((clause): clause is string => clause !== null);
   if (clauses.length === 0) return undefined;
-  const sentence = clauses.join(", ");
-  return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.`;
+  return sentence(clauses.join(", "));
 }
 
 export function snapshotWriting(
