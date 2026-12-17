@@ -79,8 +79,42 @@ describe("snapshotLine", () => {
   });
 
   it("names when the next of each kind is due, on the hover", () => {
-    const line = snapshotLine(both, 10_000_000, 393_444_647, 400);
+    const landed = { ...both, incremental: { slot: 441_685_500, written_millis: 9_990_000 } };
+    const line = snapshotLine(landed, 10_000_000, 393_444_647, 400);
     expect(line?.title).toBe("Next incremental in about 21s, next full in about 35m 41s.");
+  });
+
+  it("says a snapshot is being written in place of when the next is due", () => {
+    const writing = { ...both, writing: { slot: 441_700_000, since_millis: 9_958_000 } };
+    expect(snapshotLine(writing, 10_000_000, 393_444_647, 400)).toEqual({
+      detail: "441,685,500 · 40s ago · full 441,600,000",
+      title: "Writing snapshot 441,700,000, 42s so far.",
+    });
+  });
+
+  it("says the next is being prepared from when it is due until its archive lands", () => {
+    const hover = (writtenMillis: number, height: number): string | undefined =>
+      snapshotLine(
+        { ...both, incremental_interval: 2_500, incremental: { slot: 1, written_millis: writtenMillis } },
+        10_000_000,
+        height,
+        400,
+      )?.title;
+    expect(hover(9_000_000, 12_499)).toMatch(/^Next incremental in about/);
+    expect(hover(9_000_000, 12_500)).toBe("Preparing the next snapshot.");
+    expect(hover(9_000_000, 12_520)).toBe("Preparing the next snapshot.");
+    expect(hover(9_999_000, 12_520)).toMatch(/^Next incremental in about/);
+  });
+
+  it("does not go back to preparing where the slot estimate runs long", () => {
+    const landed = { ...both, incremental_interval: 2_500, incremental: { slot: 1, written_millis: 9_905_000 } };
+    expect(snapshotLine(landed, 10_000_000, 12_750, 400)?.title).toMatch(/^Next incremental in about/);
+  });
+
+  it("counts down again where a due snapshot never came", () => {
+    const skipped = { ...both, incremental_interval: 2_500, incremental: { slot: 1, written_millis: 9_000_000 } };
+    expect(snapshotLine(skipped, 10_000_000, 12_799, 400)?.title).toBe("Preparing the next snapshot.");
+    expect(snapshotLine(skipped, 10_000_000, 12_800, 400)?.title).toMatch(/^Next incremental in about/);
   });
 
   it("falls back to the full alone where there is no incremental", () => {
