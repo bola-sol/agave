@@ -1897,7 +1897,7 @@ impl AddPoint for MemorySet {
                 }
             }
             ACCOUNTS_WRITE_CACHE => {
-                if let Some(bytes) = field("total_size") {
+                if let Some(bytes) = field("total_footprint") {
                     self.write_cache = Some(bytes);
                 }
             }
@@ -2338,7 +2338,7 @@ mod tests {
             "accounts_index_startup",
             &[("estimate_mem_bytes", "1i")],
         ));
-        tap.observe(&named(ACCOUNTS_WRITE_CACHE, &[("total_size", "700i")]));
+        tap.observe(&named(ACCOUNTS_WRITE_CACHE, &[("total_footprint", "700i")]));
         tap.observe(&point(&[("read_only_accounts_cache_data_size", "800i")]));
 
         assert_eq!(

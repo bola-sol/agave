@@ -53,7 +53,7 @@ These points are levels. The dashboard keeps the latest of each. The write cache
 | Point | Fields read | Feeds |
 | --- | --- | --- |
 | `accounts_index` | `estimate_mem_bytes` | Host card: the accounts index in the validator's memory split, marked as agave's estimate |
-| `accounts_cache_size` | `total_size` | Host card: the write cache in the validator's memory split |
+| `accounts_cache_size` | `total_footprint` | Host card: the write cache in the validator's memory split |
 | `blockstore_rocksdb_cfs` | tag `cf_name`; `size_all_mem_tables`, `block_cache_usage`, `estimate_table_readers_mem`; `total_sst_files_size` | Host card: the blockstore in the validator's memory split, the latest of each column family summed; How full's ledger parts, the column families grouped into shreds, transaction history and block metadata |
 
 ### Gossip, every two seconds
