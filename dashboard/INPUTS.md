@@ -127,7 +127,7 @@ The collector polls every 200 ms and holds the bank forks read lock only to clon
 | `Bank::get_rank_map` | Our rank in the BLS rank map, to find our bit in a certificate |
 | `Bank::get_account` for alpenglow's vote reward account, `epoch_stakes` and `epoch_stakes_from_slot` with their rank maps and `total_stake`, our vote account's epoch credits and `inflation_rewards_commission` | Under alpenglow, the This epoch card's reward: the producer bonus our blocks earned, voting as the epoch credits less that bonus, what each lost against the most the epoch pays, and the share our commission keeps. |
 | `Bank::get_rank_map` for the epoch votor last reported | Each ranked validator's stake that epoch, and the total the certificates count against: the weights in the certificate formation |
-| `Bank::get_filtered_indexed_accounts`, `account_indexes_include_key` | Validator names and icons from the config program: before the wait and at attach |
+| `Bank::snapshot_config_pubkeys`, then `Bank::get_account` for each and for each config account seen changing since; `Bank::get_program_accounts` for the config program only on a start from genesis | Validator names and icons from the config program: the whole set when the stream turns on |
 | `BankForks::sharable_banks`, then `Bank::transaction_count`, `non_vote_transaction_count_since_restart` on its working bank | TPS, as the difference each second |
 | `Bank::is_frozen`, `parent_slot` on the working bank | The working fork's newest frozen bank, whose failed count TPS reads |
 

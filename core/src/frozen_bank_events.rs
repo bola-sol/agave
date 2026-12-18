@@ -18,12 +18,11 @@ use {
     },
     crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounded},
     solana_account::{AccountSharedData, ReadableAccount},
-    solana_accounts_db::accounts_index::IndexKey,
     solana_clock::Slot,
     solana_pubkey::Pubkey,
     solana_runtime::{bank::Bank, bank_forks::BankForks},
     std::{
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         sync::{
             Arc, RwLock,
             atomic::{AtomicBool, Ordering},
@@ -155,39 +154,39 @@ fn config_changes(bank: &Bank) -> Vec<(Pubkey, AccountSharedData)> {
     bank.get_program_accounts_modified_since_parent(&solana_sdk_ids::config::id())
 }
 
-/// Every config account, by the secondary index. Minutes on a real cluster: run off-thread.
-fn config_scan(bank: &Bank) -> Vec<(Pubkey, AccountSharedData)> {
-    let config_id = solana_sdk_ids::config::id();
-    // Without the config program in the index, the indexed call reads every account on the
-    // validator, which takes hours and cannot be interrupted.
-    if !bank.account_indexes_include_key(&config_id) {
+/// Every config account: those the snapshot load listed and those seen changing since, else a
+/// scan of every account (a start from genesis). Run off-thread.
+fn config_scan(bank: &Bank, seen: HashSet<Pubkey>) -> Vec<(Pubkey, AccountSharedData)> {
+    let Some(listed) = bank.snapshot_config_pubkeys() else {
         log::info!(
-            "frozen bank events: the config program is excluded from the account index, so \
-             validator names are unavailable"
+            "frozen bank events: not started from a snapshot, so config accounts are a scan of \
+             every account"
         );
-        return Vec::new();
-    }
-    match bank.get_filtered_indexed_accounts(
-        &IndexKey::ProgramId(config_id),
-        |account| account.owner() == &config_id,
-        None,
-    ) {
-        Ok(accounts) => {
-            // An index never built answers none rather than failing.
-            if accounts.is_empty() {
-                log::info!(
-                    "frozen bank events: found no config accounts. Start the validator with \
-                     --account-index program-id --account-index-include-key {config_id} to read \
-                     validator names"
-                );
-            }
-            accounts
-        }
-        Err(err) => {
-            log::warn!("frozen bank events: could not read config accounts: {err}");
-            Vec::new()
-        }
-    }
+        return bank
+            .get_program_accounts(&solana_sdk_ids::config::id())
+            .unwrap_or_else(|err| {
+                log::warn!("frozen bank events: could not read config accounts: {err}");
+                Vec::new()
+            });
+    };
+    load_config_accounts(bank, &scan_keys(listed, seen))
+}
+
+/// The snapshot load's list and the keys seen changing since, once each.
+fn scan_keys(listed: &[Pubkey], mut seen: HashSet<Pubkey>) -> HashSet<Pubkey> {
+    seen.extend(listed.iter().copied());
+    seen
+}
+
+/// The given accounts the config program still owns.
+fn load_config_accounts<'a>(
+    bank: &Bank,
+    keys: impl IntoIterator<Item = &'a Pubkey>,
+) -> Vec<(Pubkey, AccountSharedData)> {
+    keys.into_iter()
+        .filter_map(|key| Some((*key, bank.get_account(key)?)))
+        .filter(|(_, account)| account.owner() == &solana_sdk_ids::config::id())
+        .collect()
 }
 
 type Scan = JoinHandle<(Slot, Vec<(Pubkey, AccountSharedData)>)>;
@@ -238,6 +237,7 @@ impl FrozenBankEvents {
             finalization,
             configs,
             config_set: ConfigSet::default(),
+            config_keys: HashSet::new(),
             wanted: wanted.clone(),
         };
         let thread_hdl = Builder::new()
@@ -256,6 +256,8 @@ struct FrozenReader {
     finalization: Publisher<FinalizationEvent>,
     configs: Publisher<ValidatorInfoEvent>,
     config_set: ConfigSet,
+    /// Config accounts seen changing, kept across the stream turning off and on.
+    config_keys: HashSet<Pubkey>,
     wanted: Arc<AtomicBool>,
 }
 
@@ -294,6 +296,7 @@ impl FrozenReader {
         if changed.is_empty() {
             return;
         }
+        self.config_keys.extend(changed.iter().map(|(key, _)| *key));
         let generation = self.config_set.sent.map_or(0, |(generation, _)| generation);
         for event in config_events(INFO_CHANGE, generation, bank.slot(), &changed) {
             let _ = self.configs.publish(&event);
@@ -329,10 +332,27 @@ impl FrozenReader {
                     return;
                 }
                 None => {
-                    let bank = bank_forks.read().unwrap().root_bank();
+                    let (bank, above) = {
+                        let forks = bank_forks.read().unwrap();
+                        let root = forks.root();
+                        let above: Vec<_> = forks
+                            .frozen_banks()
+                            .filter(|(slot, _)| *slot > root)
+                            .map(|(_, bank)| bank)
+                            .collect();
+                        (forks.root_bank(), above)
+                    };
+                    // Banks frozen above the root before the stream turned on may not have been
+                    // handed over.
+                    for bank in above {
+                        let changed = config_changes(&bank);
+                        self.config_keys.extend(changed.iter().map(|(key, _)| *key));
+                        set.while_scanning.push((bank.slot(), changed));
+                    }
+                    let seen = self.config_keys.clone();
                     set.scan = Builder::new()
                         .name("solEvtConfig".to_string())
-                        .spawn(move || (bank.slot(), config_scan(&bank)))
+                        .spawn(move || (bank.slot(), config_scan(&bank, seen)))
                         .ok();
                     return;
                 }
@@ -407,6 +427,53 @@ mod tests {
             assert_eq!((event.slot, event.data_len), (9, 40));
             assert_eq!(event.account, key.to_bytes());
         }
+    }
+
+    #[test]
+    fn test_listed_config_accounts_are_read_only_while_the_config_program_owns_them() {
+        let genesis = solana_runtime::genesis_utils::create_genesis_config(1_000_000_000);
+        let bank = Bank::new_for_tests(&genesis.genesis_config);
+        let config = solana_sdk_ids::config::id();
+        let (kept, moved, gone) = (
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+        );
+        bank.store_account(&kept, &AccountSharedData::new(1, 40, &config));
+        bank.store_account(
+            &moved,
+            &AccountSharedData::new(1, 40, &Pubkey::new_unique()),
+        );
+
+        let found = load_config_accounts(&bank, &[kept, moved, gone]);
+        assert_eq!(found.len(), 1, "a re-owned or missing key is skipped");
+        assert_eq!(found[0].0, kept);
+    }
+
+    #[test]
+    fn test_the_seed_covers_listed_keys_and_keys_seen_since() {
+        let (listed, seen, both) = (
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+        );
+        let keys = scan_keys(&[listed, both], HashSet::from([seen, both]));
+        assert_eq!(keys, HashSet::from([listed, seen, both]));
+    }
+
+    #[test]
+    fn test_a_genesis_start_reads_config_accounts_by_a_full_scan() {
+        let genesis = solana_runtime::genesis_utils::create_genesis_config(1_000_000_000);
+        let bank = Bank::new_for_tests(&genesis.genesis_config);
+        let key = Pubkey::new_unique();
+        bank.store_account(
+            &key,
+            &AccountSharedData::new(1, 40, &solana_sdk_ids::config::id()),
+        );
+        assert!(bank.snapshot_config_pubkeys().is_none());
+
+        let found = config_scan(&bank, HashSet::new());
+        assert!(found.iter().any(|(found, _)| *found == key));
     }
 
     #[test]
