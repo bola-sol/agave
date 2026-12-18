@@ -473,6 +473,8 @@ export interface TxVersions {
   legacy: number;
   v0: number;
   v1: number;
+  /** Absent from feed recorded before v2 transactions existed. */
+  v2?: number;
 }
 
 export interface StageTimes {

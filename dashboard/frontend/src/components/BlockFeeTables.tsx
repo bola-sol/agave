@@ -55,7 +55,7 @@ export function BlockFeeTables({
         </div>
         <div className="sx-top-table is-transactions">
           <div className="sx-top-row sx-top-names">
-            <span>Signature</span>
+            <span>Transaction</span>
             <span className="sx-top-wide sx-top-who">Fee payer</span>
             <span>Result</span>
             <span className="sx-top-wide">Priority, SOL</span>

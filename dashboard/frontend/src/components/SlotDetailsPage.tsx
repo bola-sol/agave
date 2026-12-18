@@ -873,7 +873,7 @@ function BlockCompute({
               moment on a fresh block. */}
           {block.versions && (
             <Stat
-              label="legacy, v0, v1"
+              label="legacy, v0, v1, v2"
               className={extra(extras)}
               value={versionsValue(block.versions)}
               title={versionsTitle(block.versions)}

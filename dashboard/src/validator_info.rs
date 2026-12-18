@@ -1,11 +1,10 @@
 //! Validator display names from on-chain `ValidatorInfo` config accounts,
-//! found by owner through the secondary index and kept current from each
-//! slot's writes. Without the index the dashboard shows pubkeys.
+//! found by owner in one scan at startup and kept current from each slot's
+//! writes.
 
 use {
     serde::{Deserialize, Serialize},
-    solana_account::ReadableAccount,
-    solana_accounts_db::accounts_index::IndexKey,
+    solana_account::{ReadableAccount, WINCODE_CONFIG},
     solana_clock::Slot,
     solana_config_interface::state::{ConfigKeys, get_config_data},
     solana_pubkey::Pubkey,
@@ -116,53 +115,25 @@ pub fn scan_slot(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
         .collect()
 }
 
-/// Minutes on a real cluster: run off-thread with no lock held.
+/// A scan of every account, since 5.0 keeps no program index: run off-thread with no lock held.
 pub fn scan_all(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
-    let config_id = solana_sdk_ids::config::id();
-
-    // Without the config program in the index, the indexed call reads every account on the
-    // validator, which takes hours and cannot be interrupted.
-    if !bank.account_indexes_include_key(&config_id) {
-        log::info!(
-            "dashboard: the config program is excluded from the account index, so validator names \
-             are unavailable and the dashboard will show pubkeys"
-        );
-        return Vec::new();
-    }
-
-    let accounts = match bank.get_filtered_indexed_accounts(
-        &IndexKey::ProgramId(config_id),
-        |account| account.owner() == &config_id,
-        None,
-    ) {
-        Ok(accounts) => accounts,
+    match bank.get_program_accounts(&solana_sdk_ids::config::id()) {
+        Ok(accounts) => accounts
+            .into_iter()
+            .filter_map(|(_pubkey, account)| parse(account.data()))
+            .collect(),
         Err(err) => {
             log::warn!("dashboard: could not read validator info accounts: {err}");
-            return Vec::new();
+            Vec::new()
         }
-    };
-
-    // An empty result on a live cluster means the index is not switched on: an
-    // index never built answers none rather than failing.
-    if accounts.is_empty() {
-        log::info!(
-            "dashboard: found no validator info accounts. Start the validator with \
-             --account-index program-id --account-index-include-key {config_id} to show validator \
-             names instead of pubkeys"
-        );
     }
-
-    accounts
-        .into_iter()
-        .filter_map(|(_pubkey, account)| parse(account.data()))
-        .collect()
 }
 
 fn parse(data: &[u8]) -> Option<(Pubkey, ValidatorInfo)> {
     if data.len() > MAX_VALIDATOR_INFO_LEN {
         return None;
     }
-    let keys = bincode::deserialize::<ConfigKeys>(data).ok()?;
+    let keys = wincode::config::deserialize::<ConfigKeys, _>(data, WINCODE_CONFIG).ok()?;
     // The first key marks the account type; the second is the identity that
     // signed for it, which is what we key the cache on.
     if keys.keys.first()?.0 != VALIDATOR_INFO_PROGRAM {
@@ -170,15 +141,17 @@ fn parse(data: &[u8]) -> Option<(Pubkey, ValidatorInfo)> {
     }
     let identity = keys.keys.get(1)?.0;
 
-    let json = bincode::deserialize::<String>(get_config_data(data).ok()?).ok()?;
+    let json =
+        wincode::config::deserialize::<String, _>(get_config_data(data).ok()?, WINCODE_CONFIG)
+            .ok()?;
     let info = serde_json::from_str::<ValidatorInfo>(&json).ok()?;
     Some((identity, info))
 }
 
 #[cfg(test)]
 fn encode(keys: Vec<(Pubkey, bool)>, json: &str) -> Vec<u8> {
-    let mut data = bincode::serialize(&ConfigKeys { keys }).unwrap();
-    data.extend(bincode::serialize(&json.to_string()).unwrap());
+    let mut data = wincode::config::serialize(&ConfigKeys { keys }, WINCODE_CONFIG).unwrap();
+    data.extend(wincode::config::serialize(&json.to_string(), WINCODE_CONFIG).unwrap());
     data
 }
 

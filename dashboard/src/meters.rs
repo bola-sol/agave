@@ -26,7 +26,7 @@ use {
     solana_core::validator::ValidatorStartProgress,
     solana_gossip::contact_info::{ContactInfo, Protocol},
     solana_ledger::blockstore_options::BLOCKSTORE_DIRECTORY_ROCKS_LEVEL,
-    solana_program_runtime::loaded_programs::MAX_LOADED_ENTRY_COUNT,
+    solana_program_runtime::program_cache::MAX_LOADED_ENTRY_COUNT,
     solana_runtime::{bank::Bank, bank_forks::SharableBanks},
     std::{
         collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -2731,10 +2731,9 @@ mod tests {
             &TapCounters {
                 shreds_turbine: 900,
                 packets_gossip: 40,
-                packets_tpu_vote: 70,
                 ..TapCounters::default()
             },
-            false,
+            true,
         );
         let by_name: HashMap<&str, Option<u64>> = counted
             .iter()
@@ -2743,7 +2742,6 @@ mod tests {
 
         assert_eq!(by_name["turbine"], Some(900));
         assert_eq!(by_name["gossip"], Some(40));
-        assert_eq!(by_name["tpu vote"], Some(70));
 
         // Nothing rather than nought: no packets received alongside any drops works
         // out to every packet lost.
@@ -2759,22 +2757,20 @@ mod tests {
     }
 
     #[test]
-    fn test_the_quic_ports_are_flagged_and_the_udp_vote_port_is_not() {
+    fn test_the_quic_ports_are_flagged() {
         let harness = fixture();
         let ports = ingest_ports(
             &harness.ctx.cluster_info.my_contact_info(),
             &TapCounters::default(),
-            false,
+            true,
         );
         let quic: HashMap<&str, bool> = ports.iter().map(|port| (port.name, port.quic)).collect();
 
         assert_eq!(quic.get("tpu"), Some(&true));
         assert_eq!(quic.get("tpu forwards"), Some(&true));
-        assert_eq!(quic.get("tpu vote"), Some(&false));
         assert_eq!(quic.get("turbine"), Some(&false));
         assert_eq!(quic.get("gossip"), Some(&false));
         assert_eq!(quic.get("serve repair"), Some(&false));
-        assert_ne!(quic.get("tpu vote quic"), Some(&false));
     }
 
     #[test]
@@ -2782,26 +2778,10 @@ mod tests {
         let mut info = ContactInfo::new_localhost(&Pubkey::new_unique(), 0);
         info.set_alpenglow((Ipv4Addr::LOCALHOST, 8011)).unwrap();
         let tap = TapCounters {
-            packets_tpu_vote: 70,
             votes_votor: 400,
             ..TapCounters::default()
         };
         let names = |ports: &[IngestPort]| ports.iter().map(|port| port.name).collect::<Vec<_>>();
-
-        let tower = ingest_ports(&info, &tap, false);
-        assert_eq!(
-            names(&tower),
-            [
-                "turbine",
-                "tpu",
-                "tpu forwards",
-                "tpu vote",
-                "tpu vote quic",
-                "gossip",
-                "serve repair"
-            ]
-        );
-        assert!(tower.iter().all(|port| port.received_in_packets));
 
         let alpenglow = ingest_ports(&info, &tap, true);
         assert_eq!(

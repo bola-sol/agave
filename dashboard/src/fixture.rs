@@ -13,12 +13,6 @@ use {
         validator_info::ValidatorInfoCache,
     },
     solana_account::AccountSharedData,
-    solana_accounts_db::{
-        accounts_db::AccountsDbConfig,
-        accounts_index::{
-            AccountIndex, AccountSecondaryIndexes, AccountSecondaryIndexesIncludeExclude,
-        },
-    },
     solana_clock::Slot,
     solana_core::validator::ValidatorStartProgress,
     solana_entry::entry::Entry,
@@ -34,7 +28,7 @@ use {
     solana_pubkey::Pubkey,
     solana_rpc::optimistically_confirmed_bank_tracker::BankNotificationReceiver,
     solana_runtime::{
-        bank::{Bank, BankTestConfig},
+        bank::Bank,
         bank_forks::BankForks,
         commitment::BlockCommitmentCache,
         genesis_utils::{GenesisConfigInfo, create_genesis_config_with_tower_leader},
@@ -43,7 +37,6 @@ use {
     solana_system_transaction as system_transaction,
     solana_transaction::{Transaction, versioned::VersionedTransaction},
     std::{
-        collections::HashSet,
         sync::{Arc, RwLock, atomic::AtomicU64},
         time::SystemTime,
     },
@@ -239,24 +232,7 @@ pub fn fixture() -> Fixture {
     } = create_genesis_config_with_tower_leader(MINT, &identity, VALIDATOR_STAKE);
     let vote_account = voting_keypair.pubkey();
 
-    // With the config program in the account index, which `validator_info::scan_all` requires.
-    let bank = Bank::new_with_paths_for_tests(
-        &genesis_config,
-        Some(BankTestConfig {
-            accounts_db_config: AccountsDbConfig {
-                account_indexes: Some(AccountSecondaryIndexes {
-                    indexes: HashSet::from([AccountIndex::ProgramId]),
-                    keys: Some(AccountSecondaryIndexesIncludeExclude {
-                        exclude: false,
-                        keys: HashSet::from([solana_sdk_ids::config::id()]),
-                    }),
-                }),
-                ..BankTestConfig::default().accounts_db_config
-            },
-        }),
-        Vec::new(),
-        None,
-    );
+    let bank = Bank::new_with_paths_for_tests(&genesis_config, None, Vec::new(), None);
     // Taken before the bank moves into bank forks, and from the same bank, so
     // the schedule the collector resolves against is the one it is reading.
     let leader_schedule_cache = Arc::new(LeaderScheduleCache::new_from_bank(&bank));

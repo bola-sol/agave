@@ -372,17 +372,24 @@ describe("leadingView", () => {
 
 describe("versionsValue", () => {
   it("gives each version its share, legacy first", () => {
-    expect(versionsValue({ legacy: 312, v0: 41, v1: 0 })).toBe("88%, 12%, 0%");
-    expect(versionsValue({ legacy: 0, v0: 0, v1: 5 })).toBe("0%, 0%, 100%");
+    expect(versionsValue({ legacy: 312, v0: 41, v1: 0, v2: 0 })).toBe("88%, 12%, 0%, 0%");
+    expect(versionsValue({ legacy: 0, v0: 0, v1: 5, v2: 5 })).toBe("0%, 0%, 50%, 50%");
   });
 
-  it("has no share to give for a block of votes alone", () => {
-    expect(versionsValue({ legacy: 0, v0: 0, v1: 0 })).toBe("—");
+  it("has no share to give for an empty block", () => {
+    expect(versionsValue({ legacy: 0, v0: 0, v1: 0, v2: 0 })).toBe("—");
+  });
+
+  it("reads v2 as none in feed recorded before it existed", () => {
+    expect(versionsValue({ legacy: 3, v0: 1, v1: 0 })).toBe("75%, 25%, 0%, 0%");
+    expect(versionsTitle({ legacy: 3, v0: 1, v1: 0 })).toBe(
+      "3 legacy, 1 v0, 0 v1, 0 v2 of 4 transactions.",
+    );
   });
 
   it("puts the counts on the hover", () => {
-    expect(versionsTitle({ legacy: 1312, v0: 41, v1: 0 })).toBe(
-      "1,312 legacy, 41 v0, 0 v1 of 1,353 transactions.",
+    expect(versionsTitle({ legacy: 1312, v0: 41, v1: 0, v2: 7 })).toBe(
+      "1,312 legacy, 41 v0, 0 v1, 7 v2 of 1,360 transactions.",
     );
   });
 });

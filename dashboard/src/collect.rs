@@ -2427,10 +2427,12 @@ fn compute_vote_cost(bank: &Bank, pending: u64) -> VoteCost {
 
 /// Reads only the newest entry, which is the bank's own epoch once the account has voted in it.
 fn count_epoch_credits(view: &solana_vote::vote_state_view::VoteStateView, epoch: Epoch) -> u64 {
-    view.epoch_credits_iter()
+    view.accumulated_lamports_iter()
         .last()
         .filter(|item| item.epoch() == epoch)
-        .map_or(0, |item| item.credits().saturating_sub(item.prev_credits()))
+        .map_or(0, |item| {
+            item.lamports().saturating_sub(item.prev_lamports())
+        })
 }
 
 /// Most settled first: the thresholds cross while the commitment cache lags the root at startup.

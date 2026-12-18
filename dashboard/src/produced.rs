@@ -269,7 +269,7 @@ pub struct TopFeeTransaction {
     pub paid: u64,
 }
 
-/// Who paid the most in one of our blocks, over its non-vote transactions.
+/// Who paid the most in one of our blocks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockFees {
     pub slot: Slot,
@@ -917,6 +917,7 @@ pub(crate) mod tests {
             legacy: 312,
             v0: 41,
             v1: 0,
+            v2: 0,
         };
         assert!(!ring.set_versions(11, tally), "not a block we hold");
         assert!(ring.set_versions(10, tally));

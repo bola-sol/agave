@@ -286,17 +286,18 @@ export function leadingView(slot: number, leading: LeaderTiming): LeadingView | 
 }
 
 export function versionsValue(versions: TxVersions): string {
-  const total = versions.legacy + versions.v0 + versions.v1;
+  const { legacy, v0, v1, v2 = 0 } = versions;
+  const total = legacy + v0 + v1 + v2;
   if (total === 0) return "—";
-  return [versions.legacy, versions.v0, versions.v1]
+  return [legacy, v0, v1, v2]
     .map((n) => percent(n / total, 0))
     .join(", ");
 }
 
 export function versionsTitle(versions: TxVersions): string {
-  const total = versions.legacy + versions.v0 + versions.v1;
-  const { legacy, v0, v1 } = versions;
-  const counts = `${count(legacy)} legacy, ${count(v0)} v0, ${count(v1)} v1`;
+  const { legacy, v0, v1, v2 = 0 } = versions;
+  const total = legacy + v0 + v1 + v2;
+  const counts = `${count(legacy)} legacy, ${count(v0)} v0, ${count(v1)} v1, ${count(v2)} v2`;
   return `${counts} of ${count(total)} transactions.`;
 }
 

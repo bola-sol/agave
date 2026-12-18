@@ -2,10 +2,7 @@
 //! blocks, for this epoch and the last.
 
 use {
-    crate::{
-        produced::{BlockFees, TopFeePayer, TopFeeTransaction},
-        versions::is_simple_vote,
-    },
+    crate::produced::{BlockFees, TopFeePayer, TopFeeTransaction},
     agave_feature_set::FeatureSet,
     serde::Serialize,
     solana_clock::{Epoch, Slot},
@@ -17,7 +14,7 @@ use {
     solana_runtime::bank::Bank,
     solana_sdk_ids::{ed25519_program, secp256k1_program, secp256r1_program},
     solana_svm_transaction::instruction::SVMInstruction,
-    solana_transaction::versioned::VersionedTransaction,
+    solana_transaction::{txid, versioned::VersionedTransaction},
     std::{
         cmp::Reverse,
         collections::{BTreeMap, HashMap},
@@ -77,7 +74,7 @@ impl Tally {
 struct BlockTally {
     epoch: Epoch,
     ours: bool,
-    /// Every non-vote transaction of ours whose result was found.
+    /// Every transaction of ours whose result was found.
     total: Tally,
     payers: HashMap<Pubkey, Tally>,
 }
@@ -333,7 +330,7 @@ struct PaidTransaction<'a> {
     paid: u64,
 }
 
-/// What one of our blocks' non-vote transactions paid, as they are read.
+/// What one of our blocks' transactions paid, as they are read.
 #[derive(Debug, Default)]
 struct BlockPaid<'a> {
     payers: HashMap<Pubkey, TopFeePayer>,
@@ -388,11 +385,7 @@ impl<'a> BlockPaid<'a> {
                 .transactions
                 .into_iter()
                 .map(|row| TopFeeTransaction {
-                    signature: row
-                        .transaction
-                        .signatures
-                        .first()
-                        .map_or_else(String::new, ToString::to_string),
+                    signature: transaction_id(row.transaction),
                     payer: row.payer,
                     failed: row.failed,
                     priority: row.priority,
@@ -403,7 +396,7 @@ impl<'a> BlockPaid<'a> {
     }
 }
 
-/// Every non-vote transaction of our block, or only the followed payers' in another's. A result
+/// Every transaction of our block, or only the followed payers' in another's. A result
 /// not found in the status cache leaves the transaction out of the tally, though not out of what
 /// the block paid.
 fn tally_block(
@@ -420,9 +413,6 @@ fn tally_block(
     let mut paid = BlockPaid::default();
     let lamports_per_signature = bank.get_lamports_per_signature();
     for transaction in entries.iter().flat_map(|entry| &entry.transactions) {
-        if is_simple_vote(transaction) {
-            continue;
-        }
         let Some(payer) = transaction.message.static_account_keys().first() else {
             continue;
         };
@@ -453,6 +443,14 @@ fn tally_block(
     (tally, ours.then(|| paid.top(bank.slot())))
 }
 
+/// The first signature in base58, or a v2 transaction's ID in hex: an ML-DSA signature runs to
+/// thousands of characters.
+fn transaction_id(transaction: &VersionedTransaction) -> String {
+    transaction.index_key().map_or_else(String::new, |key| {
+        txid::from_index_key(&key).map_or_else(|| key.to_string(), |id| txid::to_hex(&id))
+    })
+}
+
 /// Charged for each of the transaction's signatures and each a precompile verifies, whose count
 /// leads its instruction data.
 fn base_fee(transaction: &VersionedTransaction, lamports_per_signature: u64) -> u64 {
@@ -476,7 +474,7 @@ fn base_fee(transaction: &VersionedTransaction, lamports_per_signature: u64) -> 
 }
 
 /// By message hash, which the cache holds for all but durable nonce transactions; those are found
-/// by signature where the node keeps signatures.
+/// by index key, the first signature or a v2 transaction's ID, where the node keeps them.
 fn failed_in(bank: &Bank, transaction: &VersionedTransaction) -> Option<bool> {
     let message = &transaction.message;
     let by_hash = bank.status_cache.read().unwrap().get_status(
@@ -486,7 +484,7 @@ fn failed_in(bank: &Bank, transaction: &VersionedTransaction) -> Option<bool> {
     );
     let (slot, status) = match by_hash {
         Some(found) => found,
-        None => bank.get_signature_status_slot(transaction.signatures.first()?)?,
+        None => bank.get_signature_status_slot(&transaction.index_key()?)?,
     };
     (slot == bank.slot()).then(|| status.is_err())
 }
@@ -495,7 +493,7 @@ fn failed_in(bank: &Bank, transaction: &VersionedTransaction) -> Option<bool> {
 /// per compute unit.
 fn priority_fee(transaction: &VersionedTransaction, feature_set: &FeatureSet) -> u64 {
     let message = &transaction.message;
-    if let VersionedMessage::V1(v1) = message {
+    if let VersionedMessage::V1(v1) | VersionedMessage::V2(v1) = message {
         return v1.config.priority_fee.unwrap_or(0);
     }
     let keys = message.static_account_keys();
@@ -513,7 +511,7 @@ mod tests {
         super::*,
         solana_compute_budget_interface::ComputeBudgetInstruction,
         solana_keypair::Keypair,
-        solana_message::{compiled_instruction::CompiledInstruction, legacy},
+        solana_message::{compiled_instruction::CompiledInstruction, legacy, v1},
         solana_runtime::genesis_utils::{GenesisConfigInfo, create_genesis_config},
         solana_signature::Signature,
         solana_signer::Signer,
@@ -721,7 +719,12 @@ mod tests {
         assert_eq!(fees.transactions[0].priority, 20_000);
         assert_eq!(
             fees.transactions[0].signature.len(),
-            entries[0].transactions[0].signatures[0].to_string().len()
+            entries[0].transactions[0]
+                .signatures
+                .first()
+                .unwrap()
+                .to_string()
+                .len()
         );
 
         let (away, no_fees) = tally_block(&bank, &entries, false, |payer| {
@@ -764,9 +767,38 @@ mod tests {
     }
 
     #[test]
+    fn names_a_v2_transaction_by_its_id_and_others_by_their_signature() {
+        let v2 = VersionedTransaction {
+            signatures: Vec::<Signature>::new().into(),
+            message: VersionedMessage::V2(v1::Message::default()),
+        };
+        let id = transaction_id(&v2);
+        assert_eq!(id, txid::to_hex(&v2.txid()));
+        assert_eq!(id.len(), 64);
+
+        let signature = Signature::from([7; 64]);
+        let legacy = VersionedTransaction {
+            signatures: vec![signature].into(),
+            message: VersionedMessage::Legacy(legacy::Message::default()),
+        };
+        assert_eq!(transaction_id(&legacy), signature.to_string());
+    }
+
+    #[test]
+    fn reads_the_priority_fee_a_v2_message_states() {
+        let mut message = v1::Message::default();
+        message.config.priority_fee = Some(12_345);
+        let v2 = VersionedTransaction {
+            signatures: Vec::<Signature>::new().into(),
+            message: VersionedMessage::V2(message),
+        };
+        assert_eq!(priority_fee(&v2, &FeatureSet::all_enabled()), 12_345);
+    }
+
+    #[test]
     fn charges_each_signature_a_precompile_verifies() {
         let with_program = |program: Pubkey, data: Vec<u8>| VersionedTransaction {
-            signatures: vec![Signature::default(); 2],
+            signatures: vec![Signature::default(); 2].into(),
             message: VersionedMessage::Legacy(legacy::Message {
                 account_keys: vec![Pubkey::new_unique(), Pubkey::new_unique(), program],
                 instructions: vec![CompiledInstruction {

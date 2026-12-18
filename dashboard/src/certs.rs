@@ -3,13 +3,14 @@
 //! into their block footers.
 
 use {
+    agave_shred_wire_format::constants::DATA_SHREDS_PER_FEC_BLOCK,
     agave_votor_messages::reward_certificate::NUM_SLOTS_FOR_REWARD,
     serde::Serialize,
     solana_clock::{Epoch, Slot},
     solana_entry::block_component::{
         BlockComponent, BlockFooterV1, VersionedBlockFooter, VersionedBlockMarker,
     },
-    solana_ledger::{blockstore::Blockstore, shred::DATA_SHREDS_PER_FEC_BLOCK},
+    solana_ledger::blockstore::Blockstore,
     solana_pubkey::Pubkey,
     solana_runtime::bank::Bank,
     solana_signer_store::{Decoded, decode},

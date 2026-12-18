@@ -113,10 +113,10 @@ cache lookup for each transaction of ours and for each of a followed payer's
 elsewhere: about 1.6 ms a mainnet block on one core. For our own blocks the same
 read keeps the five fee payers and the five transactions that paid the most.
 
-The one-off read that maps identities to names runs once, when the collector
-attaches. It asks the secondary index which accounts the config program owns and
-reads only those, so it costs about what any other account load costs, and it is
-skipped entirely on a validator whose index does not cover that program. See
+The read that maps identities to names runs twice at startup, before the wait
+and when the collector attaches. 5.0 keeps no secondary index, so each run reads
+every account to find the ones the config program owns: quick on a small
+cluster, hours on mainnet. See
 [Validator names](#validator-names).
 
 ## Architecture
@@ -127,7 +127,7 @@ core/src/validator.rs ──► DashboardService
                             ├── boot thread       (startup progress until the collector attaches)
                             ├── collector thread  (samples state at 5Hz, diffs, publishes)
                             ├── meters thread     (once-a-second readings: TPS, host, network)
-                            └── info loader       (validator names, read once at attach)
+                            └── info loader       (validator names, read at attach)
 ```
 
 `context.rs` holds the handles the dashboard reads through. The validator binary
@@ -296,22 +296,12 @@ generates a fresh keypair for it, so there is no address to compute from a
 validator's pubkey and the only way to find these accounts is to search by
 owner.
 
-That search is affordable against the secondary index and ruinous without it.
-Unindexed, the same call reads every account on the validator off disk to check
-one field, which on a mainnet node means hundreds of gigabytes and does not
-finish in any useful time. The dashboard therefore checks for the index and
-skips the search when it is absent, which is why an ordinary validator shows
-pubkeys.
-
-To show names instead, start the validator with:
-
-    --account-index program-id     --account-index-include-key Config1111111111111111111111111111111111111
-
-The include key matters. On its own, `--account-index program-id` indexes every
-program on the chain, which costs an entry per account at startup and on every
-write thereafter. Restricted to the config program it costs two hash lookups per
-account and stores a few thousand entries, which against the work index
-generation already does per account is not measurable.
+5.0 removed the secondary account index, so the search reads every account on
+the validator off disk to check one field. On a small state that is quick;
+on a mainnet node it means hundreds of gigabytes, runs for hours, and
+holds up shutdown until it ends. The dashboard logs how long it took
+(`dashboard: read validator info in ...`). Names written after it are picked up
+from each slot's writes.
 
 ## IP geolocation
 

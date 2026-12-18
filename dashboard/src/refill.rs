@@ -230,6 +230,7 @@ mod tests {
             legacy: 1,
             v0: 2,
             v1: 3,
+            v2: 4,
         });
         full.execution = Some(Execution {
             non_vote: StageTimes {
