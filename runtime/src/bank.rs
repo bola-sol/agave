@@ -719,6 +719,7 @@ impl PartialEq for Bank {
             epoch_rewards_calculation_cache: _,
             block_component_processor: _,
             transaction_execution_gate: _,
+            snapshot_config_pubkeys: _,
             // Ignore new fields explicitly if they do not impact PartialEq.
             // Adding ".." will remove compile-time checks that if a new field
             // is added to the struct, this PartialEq is accordingly updated.
@@ -1034,6 +1035,9 @@ pub struct Bank {
     /// Coordinates transaction execution with retirement of an unfrozen Bank. Padding keeps the
     /// frequently mutated lock state from sharing a cache line with unrelated Bank fields.
     transaction_execution_gate: CachePadded<TransactionExecutionGate>,
+
+    /// Config program accounts found while loading the snapshot this bank descends from.
+    snapshot_config_pubkeys: Option<Arc<[Pubkey]>>,
 }
 
 #[derive(Default)]
@@ -1293,6 +1297,7 @@ impl Bank {
             block_component_processor: RwLock::new(BlockComponentProcessor::default()),
             is_alpenglow: AtomicBool::new(false),
             transaction_execution_gate: CachePadded::new(TransactionExecutionGate::default()),
+            snapshot_config_pubkeys: None,
         };
 
         bank.transaction_processor =
@@ -1559,6 +1564,7 @@ impl Bank {
             block_component_processor: RwLock::new(BlockComponentProcessor::default()),
             is_alpenglow: AtomicBool::new(parent.is_alpenglow()),
             transaction_execution_gate: CachePadded::new(TransactionExecutionGate::default()),
+            snapshot_config_pubkeys: parent.snapshot_config_pubkeys.clone(),
         };
 
         let (_, ancestors_time_us) = measure_us!({
@@ -2150,7 +2156,7 @@ impl Bank {
         leader_for_tests: Option<SlotLeader>,
         debug_keys: Option<Arc<HashSet<Pubkey>>>,
         accounts_data_size_initial: u64,
-        pubkeys_by_owner: ahash::HashMap<Pubkey, Vec<Pubkey>>,
+        mut pubkeys_by_owner: ahash::HashMap<Pubkey, Vec<Pubkey>>,
         epoch_stakes: HashMap<Epoch, VersionedEpochStakes>,
     ) -> Self {
         let now = Instant::now();
@@ -2186,6 +2192,9 @@ impl Bank {
                 .and_then(|account| feature::state::from_account(&account))
                 .and_then(|feature| feature.activated_at)
                 .map(|activation_slot| fields.epoch_schedule.get_epoch(activation_slot));
+        let snapshot_config_pubkeys = pubkeys_by_owner
+            .remove(&solana_sdk_ids::config::id())
+            .unwrap_or_default();
         let (stakes, stakes_time) = measure_time!(Stakes::load_from_accounts(
             epoch,
             stake_history,
@@ -2317,6 +2326,7 @@ impl Bank {
             block_component_processor: RwLock::new(BlockComponentProcessor::default()),
             is_alpenglow: AtomicBool::new(false),
             transaction_execution_gate: CachePadded::new(TransactionExecutionGate::default()),
+            snapshot_config_pubkeys: Some(Arc::from(snapshot_config_pubkeys)),
         };
 
         if bank.get_alpenglow_genesis_certificate().is_some() {
@@ -3649,6 +3659,12 @@ impl Bank {
 
     pub fn is_alpenglow(&self) -> bool {
         self.is_alpenglow.load(Relaxed)
+    }
+
+    /// Config program accounts in the snapshot this bank descends from, as of the snapshot's
+    /// slot; some may since have closed or changed owner. `None` when not started from a snapshot.
+    pub fn snapshot_config_pubkeys(&self) -> Option<&[Pubkey]> {
+        self.snapshot_config_pubkeys.as_deref()
     }
 
     fn set_is_alpenglow(&self) {

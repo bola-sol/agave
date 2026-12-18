@@ -230,10 +230,9 @@ cache lookup for each transaction of ours and for each of a followed payer's
 elsewhere: about 1.6 ms a mainnet block on one core. For our own blocks the same
 read keeps the five fee payers and the five transactions that paid the most.
 
-The one-off read that maps identities to names runs once, when the collector
-attaches. It asks the secondary index which accounts the config program owns and
-reads only those, so it costs about what any other account load costs, and it is
-skipped entirely on a validator whose index does not cover that program. See
+The one-off read that finds every config account runs when the validator's
+`bank.validator_info` stream turns on. It loads only the config accounts the
+snapshot load listed and those seen changing since. See
 [Validator names](#validator-names).
 
 ## Architecture
@@ -422,22 +421,19 @@ generates a fresh keypair for it, so there is no address to compute from a
 validator's pubkey and the only way to find these accounts is to search by
 owner.
 
-That search is affordable against the secondary index and ruinous without it.
-Unindexed, the same call reads every account on the validator off disk to check
-one field, which on a mainnet node means hundreds of gigabytes and does not
-finish in any useful time. The dashboard therefore checks for the index and
-skips the search when it is absent, which is why an ordinary validator shows
-pubkeys.
+Loading a snapshot already lists the stake and vote accounts while it builds
+the accounts index; the config program is added to those owners, and the bank
+keeps its list (`Bank::snapshot_config_pubkeys`). When the stream turns on, the
+publisher loads each listed account the config program still owns, with any it
+has seen change since, and sends the whole set every minute. Accounts written
+after that go out as each block freezes. An account first written after the
+snapshot's slot, in a block frozen and rooted while the stream was off or
+before it first turned on, waits for the next restart; blocks still above the
+root when it turns on are read then. No `--account-index` option is needed.
 
-To show names instead, start the validator with:
-
-    --account-index program-id     --account-index-include-key Config1111111111111111111111111111111111111
-
-The include key matters. On its own, `--account-index program-id` indexes every
-program on the chain, which costs an entry per account at startup and on every
-write thereafter. Restricted to the config program it costs two hash lookups per
-account and stores a few thousand entries, which against the work index
-generation already does per account is not measurable.
+A validator started from genesis has no snapshot, so the publisher reads every
+account instead and logs that it did: quick on a local cluster, too slow for
+mainnet-sized state.
 
 ## IP geolocation
 

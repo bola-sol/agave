@@ -953,7 +953,11 @@ fn reconstruct_accountsdb_from_fields(
     } = accounts_db.generate_index(
         limit_load_slot_count_from_snapshot,
         verify_index,
-        &[solana_sdk_ids::stake::id(), solana_sdk_ids::vote::id()],
+        &[
+            solana_sdk_ids::stake::id(),
+            solana_sdk_ids::vote::id(),
+            solana_sdk_ids::config::id(),
+        ],
     );
     info!("Building accounts index... Done in {:?}", start.elapsed());
 
