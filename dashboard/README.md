@@ -114,9 +114,8 @@ elsewhere: about 1.6 ms a mainnet block on one core. For our own blocks the same
 read keeps the five fee payers and the five transactions that paid the most.
 
 The read that maps identities to names runs twice at startup, before the wait
-and when the collector attaches. 5.0 keeps no secondary index, so each run reads
-every account to find the ones the config program owns: quick on a small
-cluster, hours on mainnet. See
+and when the collector attaches. Each run loads only the config accounts the
+snapshot load listed. See
 [Validator names](#validator-names).
 
 ## Architecture
@@ -296,12 +295,18 @@ generates a fresh keypair for it, so there is no address to compute from a
 validator's pubkey and the only way to find these accounts is to search by
 owner.
 
-5.0 removed the secondary account index, so the search reads every account on
-the validator off disk to check one field. On a small state that is quick;
-on a mainnet node it means hundreds of gigabytes, runs for hours, and
-holds up shutdown until it ends. The dashboard logs how long it took
-(`dashboard: read validator info in ...`). Names written after it are picked up
-from each slot's writes.
+5.0 removed the secondary account index that answered that search. Loading a
+snapshot already lists the stake and vote accounts while it builds the accounts
+index; the config program is added to those owners, and the bank keeps its
+list (`Bank::snapshot_config_pubkeys`). At startup the dashboard loads each
+listed account the config program still owns and logs how long it took
+(`dashboard: read validator info in ...`). Names written after that are picked
+up from each slot's writes. An account first written after the snapshot's slot,
+in a block rooted before the dashboard attached, waits for the next restart.
+
+A validator started from genesis has no snapshot, so the dashboard reads every
+account instead and logs that it did: quick on a local cluster, too slow for
+mainnet-sized state.
 
 ## IP geolocation
 

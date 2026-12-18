@@ -506,7 +506,11 @@ fn index_generator_from_storages_to_open(
     }
 }
 
-const INDEX_OWNERS_OF_INTEREST: [Pubkey; 2] = [solana_sdk_ids::stake::ID, solana_sdk_ids::vote::ID];
+const INDEX_OWNERS_OF_INTEREST: [Pubkey; 3] = [
+    solana_sdk_ids::stake::ID,
+    solana_sdk_ids::vote::ID,
+    solana_sdk_ids::config::ID,
+];
 
 fn in_index_generation_pool<R: Send>(op: impl FnOnce() -> R + Send) -> R {
     rayon::ThreadPoolBuilder::new()
@@ -1063,6 +1067,68 @@ mod tests {
         )
         .unwrap();
         assert_eq!(original_bank, roundtrip_bank);
+    }
+
+    #[test]
+    fn test_a_bank_from_a_snapshot_lists_its_config_accounts() {
+        let genesis_config = GenesisConfig::default();
+        let original_bank = Bank::new_with_paths_for_tests(
+            &genesis_config,
+            Some(BankTestConfig {
+                accounts_db_config: ACCOUNTS_DB_CONFIG_FOR_TESTING,
+            }),
+            vec![],
+            None,
+        );
+        assert!(original_bank.snapshot_config_pubkeys().is_none());
+        let info = Pubkey::new_unique();
+        let other = Pubkey::new_unique();
+        original_bank.store_account_and_update_capitalization(
+            &info,
+            &solana_account::AccountSharedData::empty(1_000_000, &solana_sdk_ids::config::id()),
+        );
+        original_bank.store_account_and_update_capitalization(
+            &other,
+            &solana_account::AccountSharedData::empty(1_000_000, &Pubkey::new_unique()),
+        );
+        original_bank.fill_bank_with_ticks_for_tests();
+        original_bank.set_block_id(Some(BlockId::default()));
+
+        let (_tmp_dir, accounts_dir) = create_tmp_accounts_dir_for_tests();
+        let bank_snapshots_dir = tempfile::TempDir::new().unwrap();
+        let full_snapshot_archives_dir = tempfile::TempDir::new().unwrap();
+        let incremental_snapshot_archives_dir = tempfile::TempDir::new().unwrap();
+        let snapshot_config = snapshot_config_for_tests(
+            &bank_snapshots_dir,
+            &full_snapshot_archives_dir,
+            &incremental_snapshot_archives_dir,
+        );
+        let snapshot_archive_info =
+            bank_to_full_snapshot_archive(&snapshot_config, &original_bank).unwrap();
+        let roundtrip_bank = bank_from_snapshot_archives(
+            &[accounts_dir],
+            &snapshot_archive_info,
+            None,
+            &snapshot_config,
+            &genesis_config,
+            &RuntimeConfig::default(),
+            None,
+            Some(*original_bank.leader()),
+            None,
+            false,
+            ACCOUNTS_DB_CONFIG_FOR_TESTING,
+            None,
+            Arc::default(),
+        )
+        .unwrap();
+
+        let listed = roundtrip_bank.snapshot_config_pubkeys().unwrap().to_vec();
+        assert!(listed.contains(&info));
+        assert!(!listed.contains(&other));
+        let leader = *roundtrip_bank.leader();
+        let slot = roundtrip_bank.slot() + 1;
+        let child = Bank::new_from_parent(Arc::new(roundtrip_bank), leader, slot);
+        assert_eq!(child.snapshot_config_pubkeys(), Some(listed.as_slice()));
     }
 
     /// This tests handling of obsolete accounts during a full snapshot with obsolete accounts

@@ -1,6 +1,6 @@
 //! Validator display names from on-chain `ValidatorInfo` config accounts,
-//! found by owner in one scan at startup and kept current from each slot's
-//! writes.
+//! found at startup from the config accounts the snapshot load listed and
+//! kept current from each slot's writes.
 
 use {
     serde::{Deserialize, Serialize},
@@ -115,8 +115,15 @@ pub fn scan_slot(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
         .collect()
 }
 
-/// A scan of every account, since 5.0 keeps no program index: run off-thread with no lock held.
+/// Every validator info account, from the snapshot load's list, else from a scan of every
+/// account (a start from genesis). Run off-thread with no lock held.
 pub fn scan_all(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
+    if let Some(keys) = bank.snapshot_config_pubkeys() {
+        return load_listed(bank, keys);
+    }
+    log::info!(
+        "dashboard: not started from a snapshot, so validator info is a scan of every account"
+    );
     match bank.get_program_accounts(&solana_sdk_ids::config::id()) {
         Ok(accounts) => accounts
             .into_iter()
@@ -127,6 +134,15 @@ pub fn scan_all(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
             Vec::new()
         }
     }
+}
+
+/// The listed accounts the config program still owns, parsed.
+fn load_listed(bank: &Bank, keys: &[Pubkey]) -> Vec<(Pubkey, ValidatorInfo)> {
+    keys.iter()
+        .filter_map(|key| bank.get_account(key))
+        .filter(|account| account.owner() == &solana_sdk_ids::config::id())
+        .filter_map(|account| parse(account.data()))
+        .collect()
 }
 
 fn parse(data: &[u8]) -> Option<(Pubkey, ValidatorInfo)> {
@@ -172,7 +188,7 @@ pub(crate) fn info_account(identity: Pubkey, json: &str) -> solana_account::Acco
 
 #[cfg(test)]
 mod tests {
-    use {super::*, crate::fixture::fixture};
+    use {super::*, crate::fixture::fixture, solana_account::WritableAccount};
 
     #[test]
     fn test_the_slot_sweep_finds_info_written_in_that_slot() {
@@ -222,10 +238,41 @@ mod tests {
             )],
         );
         let later = harness.advance_to(2);
+        assert!(
+            later.snapshot_config_pubkeys().is_none(),
+            "a genesis start has no list"
+        );
 
         let found = scan_all(&later);
         assert_eq!(found.len(), 1, "the scan should reach back past this slot");
         assert_eq!(found[0].0, identity);
+    }
+
+    #[test]
+    fn test_listed_accounts_are_read_only_while_the_config_program_owns_them() {
+        let harness = fixture();
+        let identity = Pubkey::new_unique();
+        let kept = Pubkey::new_unique();
+        let moved = Pubkey::new_unique();
+        let mut moved_account = info_account(Pubkey::new_unique(), r#"{"name":"Moved"}"#);
+        moved_account.set_owner(Pubkey::new_unique());
+        harness.advance_with(
+            1,
+            &[
+                (kept, info_account(identity, r#"{"name":"Lantern"}"#)),
+                (moved, moved_account),
+            ],
+        );
+        let later = harness.advance_to(2);
+
+        let found = load_listed(&later, &[kept, moved, Pubkey::new_unique()]);
+        assert_eq!(
+            found.len(),
+            1,
+            "a re-owned or missing listed key is skipped"
+        );
+        assert_eq!(found[0].0, identity);
+        assert_eq!(found[0].1.name.as_deref(), Some("Lantern"));
     }
 
     #[test]
