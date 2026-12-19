@@ -158,7 +158,6 @@ dependencies = [
  "socket2 0.6.5",
  "soketto",
  "solana-account",
- "solana-accounts-db",
  "solana-clock",
  "solana-cluster-type",
  "solana-compute-budget-instruction",

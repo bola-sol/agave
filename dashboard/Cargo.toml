@@ -40,7 +40,6 @@ serde_json = { workspace = true }
 socket2 = { workspace = true, features = ["all"] }
 soketto = { workspace = true }
 solana-account = { workspace = true }
-solana-accounts-db = { workspace = true }
 solana-clock = { workspace = true }
 solana-cluster-type = { workspace = true }
 solana-compute-budget-instruction = { workspace = true }

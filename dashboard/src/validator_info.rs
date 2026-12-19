@@ -1,11 +1,10 @@
 //! Validator display names from on-chain `ValidatorInfo` config accounts,
-//! found by owner through the secondary index and kept current from each
-//! slot's writes. Without the index no names are read.
+//! found at startup from the config accounts the snapshot load listed and
+//! kept current from each slot's writes.
 
 use {
     serde::{Deserialize, Serialize},
     solana_account::ReadableAccount,
-    solana_accounts_db::accounts_index::IndexKey,
     solana_clock::Slot,
     solana_config_interface::state::{ConfigKeys, get_config_data},
     solana_pubkey::Pubkey,
@@ -136,45 +135,33 @@ pub fn scan_slot(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
         .collect()
 }
 
-/// Minutes on a real cluster: run off-thread with no lock held.
+/// Every validator info account, from the snapshot load's list, else from a scan of every
+/// account (a start from genesis). Run off-thread with no lock held.
 pub fn scan_all(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
-    let config_id = solana_sdk_ids::config::id();
-
-    // Without the config program in the index, the indexed call reads every account on the
-    // validator, which takes hours and cannot be interrupted.
-    if !bank.account_indexes_include_key(&config_id) {
-        log::info!(
-            "node events: the config program is excluded from the account index, so validator \
-             names are unavailable"
-        );
-        return Vec::new();
+    if let Some(keys) = bank.snapshot_config_pubkeys() {
+        return load_listed(bank, keys);
     }
-
-    let accounts = match bank.get_filtered_indexed_accounts(
-        &IndexKey::ProgramId(config_id),
-        |account| account.owner() == &config_id,
-        None,
-    ) {
-        Ok(accounts) => accounts,
+    log::info!(
+        "dashboard: not started from a snapshot, so validator info is a scan of every account"
+    );
+    match bank.get_program_accounts(&solana_sdk_ids::config::id()) {
+        Ok(accounts) => accounts
+            .into_iter()
+            .filter_map(|(_pubkey, account)| parse(account.data()))
+            .collect(),
         Err(err) => {
-            log::warn!("node events: could not read validator info accounts: {err}");
-            return Vec::new();
+            log::warn!("dashboard: could not read validator info accounts: {err}");
+            Vec::new()
         }
-    };
-
-    // An empty result on a live cluster means the index is not switched on: an
-    // index never built answers none rather than failing.
-    if accounts.is_empty() {
-        log::info!(
-            "node events: found no validator info accounts. Start the validator with \
-             --account-index program-id --account-index-include-key {config_id} to read validator \
-             names"
-        );
     }
+}
 
-    accounts
-        .into_iter()
-        .filter_map(|(_pubkey, account)| parse(account.data()))
+/// The listed accounts the config program still owns, parsed.
+fn load_listed(bank: &Bank, keys: &[Pubkey]) -> Vec<(Pubkey, ValidatorInfo)> {
+    keys.iter()
+        .filter_map(|key| bank.get_account(key))
+        .filter(|account| account.owner() == &solana_sdk_ids::config::id())
+        .filter_map(|account| parse(account.data()))
         .collect()
 }
 
@@ -219,7 +206,7 @@ pub(crate) fn info_account(identity: Pubkey, json: &str) -> solana_account::Acco
 
 #[cfg(test)]
 mod tests {
-    use {super::*, crate::fixture::fixture, std::sync::Arc};
+    use {super::*, crate::fixture::fixture, solana_account::WritableAccount, std::sync::Arc};
 
     #[test]
     fn test_the_slot_sweep_finds_info_written_in_that_slot() {
@@ -270,9 +257,40 @@ mod tests {
         );
         let later = harness.advance_to(2);
 
+        assert!(
+            later.snapshot_config_pubkeys().is_none(),
+            "a genesis start has no list"
+        );
         let found = scan_all(&later);
         assert_eq!(found.len(), 1, "the scan should reach back past this slot");
         assert_eq!(found[0].0, identity);
+    }
+
+    #[test]
+    fn test_listed_accounts_are_read_only_while_the_config_program_owns_them() {
+        let harness = fixture();
+        let identity = Pubkey::new_unique();
+        let kept = Pubkey::new_unique();
+        let moved = Pubkey::new_unique();
+        let mut moved_account = info_account(Pubkey::new_unique(), r#"{"name":"Moved"}"#);
+        moved_account.set_owner(Pubkey::new_unique());
+        harness.advance_with(
+            1,
+            &[
+                (kept, info_account(identity, r#"{"name":"Lantern"}"#)),
+                (moved, moved_account),
+            ],
+        );
+        let later = harness.advance_to(2);
+
+        let found = load_listed(&later, &[kept, moved, Pubkey::new_unique()]);
+        assert_eq!(
+            found.len(),
+            1,
+            "a re-owned or missing listed key is skipped"
+        );
+        assert_eq!(found[0].0, identity);
+        assert_eq!(found[0].1.name.as_deref(), Some("Lantern"));
     }
 
     #[test]
