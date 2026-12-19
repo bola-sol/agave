@@ -1,11 +1,9 @@
 //! Validator display names from on-chain `ValidatorInfo` config accounts,
-//! found by owner through the secondary index and kept current from each
-//! slot's writes. Without the index no names are read.
+//! read from each slot's writes.
 
 use {
     serde::{Deserialize, Serialize},
     solana_account::ReadableAccount,
-    solana_accounts_db::accounts_index::IndexKey,
     solana_clock::Slot,
     solana_config_interface::state::{ConfigKeys, get_config_data},
     solana_pubkey::Pubkey,
@@ -131,48 +129,6 @@ impl ValidatorInfoCache {
 
 pub fn scan_slot(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
     bank.get_program_accounts_modified_since_parent(&solana_sdk_ids::config::id())
-        .into_iter()
-        .filter_map(|(_pubkey, account)| parse(account.data()))
-        .collect()
-}
-
-/// Minutes on a real cluster: run off-thread with no lock held.
-pub fn scan_all(bank: &Bank) -> Vec<(Pubkey, ValidatorInfo)> {
-    let config_id = solana_sdk_ids::config::id();
-
-    // Without the config program in the index, the indexed call reads every account on the
-    // validator, which takes hours and cannot be interrupted.
-    if !bank.account_indexes_include_key(&config_id) {
-        log::info!(
-            "node events: the config program is excluded from the account index, so validator \
-             names are unavailable"
-        );
-        return Vec::new();
-    }
-
-    let accounts = match bank.get_filtered_indexed_accounts(
-        &IndexKey::ProgramId(config_id),
-        |account| account.owner() == &config_id,
-        None,
-    ) {
-        Ok(accounts) => accounts,
-        Err(err) => {
-            log::warn!("node events: could not read validator info accounts: {err}");
-            return Vec::new();
-        }
-    };
-
-    // An empty result on a live cluster means the index is not switched on: an
-    // index never built answers none rather than failing.
-    if accounts.is_empty() {
-        log::info!(
-            "node events: found no validator info accounts. Start the validator with \
-             --account-index program-id --account-index-include-key {config_id} to read validator \
-             names"
-        );
-    }
-
-    accounts
         .into_iter()
         .filter_map(|(_pubkey, account)| parse(account.data()))
         .collect()
