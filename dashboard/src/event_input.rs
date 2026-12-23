@@ -1,5 +1,5 @@
 //! Dashboard input read from the validator's event streams by a dashboard in its own process.
-//! Test branch only: the streams are this branch's, not Anza's.
+//! Test branch only: the streams are this branch's; `replay.slot_event` follows agave#16413.
 
 use {
     crate::{
@@ -28,6 +28,7 @@ use {
         subscriber::{StreamExplorer, Subscriber, Typed},
         wincode::Deserialize,
     },
+    agave_event_types::replay::{SLOT_EVENT_STREAM, SlotEvent},
     solana_clock::{Epoch, Slot},
     solana_core::{
         bank_state_events::{
@@ -35,8 +36,7 @@ use {
             VoteAccountEvent,
         },
         replay_stage::events::{
-            BANK_FROZEN_STREAM, BankFrozenEvent, SLOT_EVENT_STREAM, SLOT_STATS_STREAM, SlotEvent,
-            SlotStatsEvent,
+            BANK_FROZEN_STREAM, BankFrozenEvent, SLOT_STATS_STREAM, SlotStatsEvent,
         },
         shred_fetch_events::{SHRED_FETCH_PATH_REPAIR, SHRED_FETCH_STREAM, ShredFetchCounters},
         start_events::{
@@ -65,8 +65,8 @@ impl Stamped for SlotEvent {
     fn timestamp_ns(&self) -> u64 {
         match self {
             Self::Begin { timestamp_ns, .. }
-            | Self::ExecutionFinished { timestamp_ns, .. }
-            | Self::Removed { timestamp_ns, .. }
+            | Self::Frozen { timestamp_ns, .. }
+            | Self::Discarded { timestamp_ns, .. }
             | Self::Rooted { timestamp_ns, .. } => *timestamp_ns,
         }
     }
@@ -486,10 +486,9 @@ impl ScheduleSet {
 #[derive(Debug, Default)]
 pub struct SlotProgress {
     pub begun: u64,
-    pub finished: u64,
-    pub failed: u64,
-    pub removed: u64,
-    pub newest_finished: Slot,
+    pub frozen: u64,
+    pub discarded: u64,
+    pub newest_frozen: Slot,
     pub root: Slot,
 }
 
@@ -837,16 +836,11 @@ impl EventInput {
                 slots.begun = slots.begun.saturating_add(1);
                 begun = begun.max(slot);
             }
-            SlotEvent::ExecutionFinished {
-                slot, succeeded, ..
-            } => {
-                slots.finished = slots.finished.saturating_add(1);
-                if !succeeded {
-                    slots.failed = slots.failed.saturating_add(1);
-                }
-                slots.newest_finished = slots.newest_finished.max(slot);
+            SlotEvent::Frozen { slot, .. } => {
+                slots.frozen = slots.frozen.saturating_add(1);
+                slots.newest_frozen = slots.newest_frozen.max(slot);
             }
-            SlotEvent::Removed { .. } => slots.removed = slots.removed.saturating_add(1),
+            SlotEvent::Discarded { .. } => slots.discarded = slots.discarded.saturating_add(1),
             SlotEvent::Rooted { slot, bank_id, .. } => {
                 slots.root = slots.root.max(slot);
                 rooted.push((slot, bank_id));
@@ -976,13 +970,12 @@ impl EventInput {
         each_stream!(lines);
         let _ = writeln!(
             out,
-            "events: slots begun {}, finished {} ({} failed), removed {}, newest finished {}, \
-             root {}; shred totals {:?}",
+            "events: slots begun {}, frozen {}, discarded {}, newest frozen {}, root {}; shred \
+             totals {:?}",
             self.slots.begun,
-            self.slots.finished,
-            self.slots.failed,
-            self.slots.removed,
-            self.slots.newest_finished,
+            self.slots.frozen,
+            self.slots.discarded,
+            self.slots.newest_frozen,
             self.slots.root,
             self.shred_totals
                 .iter()

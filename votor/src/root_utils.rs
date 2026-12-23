@@ -14,8 +14,11 @@ use {
         rpc_subscriptions::RpcSubscriptions,
     },
     solana_runtime::{
-        bank::Bank, bank_forks::BankForks, bank_forks_controller::BankForksController,
-        installed_scheduler_pool::BankWithScheduler, snapshot_controller::SnapshotController,
+        bank::{Bank, BankId},
+        bank_forks::BankForks,
+        bank_forks_controller::BankForksController,
+        installed_scheduler_pool::BankWithScheduler,
+        snapshot_controller::SnapshotController,
         transaction_execution::TransactionStatusSender,
     },
     solana_time_utils::timestamp,
@@ -113,12 +116,12 @@ pub fn check_and_handle_new_root<CB, RB>(
     bank_forks: &RwLock<BankForks>,
     rpc_subscriptions: Option<&RpcSubscriptions>,
     my_pubkey: &Pubkey,
-    on_removed_banks: RB,
+    on_orphaned_banks: RB,
     callback: CB,
 ) -> Vec<Arc<Bank>>
 where
     CB: FnOnce(&BankForks),
-    RB: FnOnce(&[BankWithScheduler]),
+    RB: FnOnce(&[(Slot, BankId)]),
 {
     // get the root bank before squash
     let root_bank = bank_forks
@@ -156,7 +159,7 @@ where
         snapshot_controller,
         highest_super_majority_root,
         drop_bank_sender,
-        on_removed_banks,
+        on_orphaned_banks,
         callback,
     );
     if let Some(transaction_status_sender) = transaction_status_sender {
@@ -205,7 +208,7 @@ where
 /// - Quiesce and synchronously purge banks orphaned by the new root
 /// - Prune the program cache
 /// - Prune bank forks and drop the removed banks
-/// - Call `on_removed_banks` after releasing the BankForks write lock and before dropping banks
+/// - Report only orphaned banks to `on_orphaned_banks` after releasing the BankForks write lock
 /// - Calls the callback for use in replay stage and tests
 pub fn set_bank_forks_root<CB, RB>(
     my_pubkey: &Pubkey,
@@ -214,11 +217,11 @@ pub fn set_bank_forks_root<CB, RB>(
     snapshot_controller: Option<&SnapshotController>,
     highest_super_majority_root: Option<Slot>,
     drop_bank_sender: &Sender<Vec<BankWithScheduler>>,
-    on_removed_banks: RB,
+    on_orphaned_banks: RB,
     callback: CB,
 ) where
     CB: FnOnce(&BankForks),
-    RB: FnOnce(&[BankWithScheduler]),
+    RB: FnOnce(&[(Slot, BankId)]),
 {
     let banks_to_remove: Vec<_> = {
         let bank_forks = bank_forks.read().unwrap();
@@ -269,7 +272,7 @@ pub fn set_bank_forks_root<CB, RB>(
         snapshot_controller,
         highest_super_majority_root,
     );
-    on_removed_banks(&removed_banks);
+    on_orphaned_banks(&orphaned_slot_bank_ids);
 
     if let Err(channel_name) = nonblocking_send(
         my_pubkey,
@@ -281,4 +284,53 @@ pub fn set_bank_forks_root<CB, RB>(
     }
     let r_bank_forks = bank_forks.read().unwrap();
     callback(&r_bank_forks);
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        crossbeam_channel::bounded,
+        solana_runtime::{bank::SlotLeader, genesis_utils::create_genesis_config},
+    };
+
+    #[test]
+    fn test_only_orphaned_banks_are_reported() {
+        let genesis_config = create_genesis_config(10_000).genesis_config;
+        let bank_forks = BankForks::new_rw_arc(Bank::new_for_tests(&genesis_config));
+        // 0 -> 1 -> 3 is the new root's chain, 0 -> 2 the losing fork.
+        let mut orphan_id = None;
+        for (parent, slot) in [(0, 1), (0, 2), (1, 3)] {
+            let parent = bank_forks.read().unwrap().get(parent).unwrap();
+            let bank = Bank::new_from_parent(parent, SlotLeader::default(), slot);
+            bank.freeze();
+            if slot == 2 {
+                orphan_id = Some(bank.bank_id());
+            }
+            bank_forks.write().unwrap().insert(bank);
+        }
+
+        let (drop_bank_sender, drop_bank_receiver) = bounded(1);
+        let mut reported = Vec::new();
+        set_bank_forks_root(
+            &Pubkey::default(),
+            3,
+            &bank_forks,
+            None,
+            None,
+            &drop_bank_sender,
+            |orphans| reported.extend_from_slice(orphans),
+            |_| {},
+        );
+
+        assert_eq!(reported, vec![(2, orphan_id.unwrap())]);
+        let mut pruned: Vec<_> = drop_bank_receiver
+            .recv()
+            .unwrap()
+            .iter()
+            .map(|bank| bank.slot())
+            .collect();
+        pruned.sort_unstable();
+        assert_eq!(pruned, vec![0, 1, 2]);
+    }
 }

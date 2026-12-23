@@ -204,6 +204,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "agave-event-types"
+version = "4.5.2"
+dependencies = [
+ "agave-event-system",
+ "solana-clock",
+]
+
+[[package]]
 name = "agave-feature-set"
 version = "4.5.2"
 dependencies = [
@@ -6491,6 +6499,7 @@ dependencies = [
  "agave-bls-cert-verify",
  "agave-bls-sigverify",
  "agave-event-system",
+ "agave-event-types",
  "agave-feature-set",
  "agave-fs",
  "agave-jemalloc",
@@ -6512,6 +6521,7 @@ dependencies = [
  "arrayvec",
  "bincode",
  "bitvec",
+ "bv",
  "bytes",
  "chrono",
  "crossbeam-channel",
@@ -6533,6 +6543,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_bytes",
+ "serde_json",
  "shaq",
  "signal-hook",
  "slab",
@@ -6544,7 +6555,9 @@ dependencies = [
  "solana-client",
  "solana-clock",
  "solana-cluster-type",
+ "solana-compute-budget-instruction",
  "solana-compute-budget-interface",
+ "solana-config-interface",
  "solana-connection-cache",
  "solana-cost-model",
  "solana-ed25519-program",
@@ -6611,6 +6624,7 @@ dependencies = [
  "solana-validator-exit",
  "solana-version",
  "solana-vote",
+ "solana-vote-interface",
  "solana-vote-program",
  "static_assertions",
  "strum",

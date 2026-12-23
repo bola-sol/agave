@@ -7,13 +7,13 @@ use {
             DeadSlotLogLevel, DeadSlotNotifications, mark_hard_dead_slot,
             mark_hard_dead_slot_notifications, send_invalid_bank,
         },
-        events::SlotEvent,
     },
     crate::{
         consensus::progress_map::{DeadSlotReason, ProgressMap},
         repair::cluster_slot_state_verifier::{DuplicateSlotsToRepair, PurgeRepairSlotCounter},
     },
     agave_event_system::publisher::Publisher,
+    agave_event_types::replay::SlotEvent,
     agave_votor_messages::{consensus_message::BlockId, migration::MigrationStatus},
     solana_clock::Slot,
     solana_entry::block_component::VersionedUpdateParent,
@@ -435,11 +435,6 @@ pub(super) fn handle_abandoned_bank(
             progress,
             &mut dead_slot_context,
         );
-        let _ = slot_event_publisher.publish(&SlotEvent::execution_finished(
-            bank_slot,
-            bank.bank_id().into(),
-            false,
-        ));
         return Ok(());
     }
 

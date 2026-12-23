@@ -29,9 +29,7 @@ use {
                 AncestorDuplicateSlotsReceiver, DumpedSlotsSender, PopularPrunedForksReceiver,
             },
         },
-        replay_stage::events::{
-            BankFrozenEvent, FrozenOutput, ReplayCounts, SlotEvent, SlotStatsEvent,
-        },
+        replay_stage::events::{BankFrozenEvent, FrozenOutput, ReplayCounts, SlotStatsEvent},
         unfrozen_gossip_verified_vote_hashes::UnfrozenGossipVerifiedVoteHashes,
         voting_service::VoteOp,
         window_service::DuplicateSlotReceiver,
@@ -41,6 +39,7 @@ use {
         event_metadata::{cached_thread_and_process_id, monotonic_timestamp_ns},
         publisher::Publisher,
     },
+    agave_event_types::replay::{SLOT_EVENT_STREAM, SlotEvent},
     agave_jemalloc::jemalloc::Arena,
     agave_votor::{
         commitment::{self, CommitmentAggregationData, CommitmentType},
@@ -846,7 +845,7 @@ impl ReplayStage {
 
         let slot_event_factory = event_system
             .create_stream::<SlotEvent>(
-                events::SLOT_EVENT_STREAM,
+                SLOT_EVENT_STREAM,
                 StreamConfig {
                     capacity: 1024,
                     publisher_slots: 1,
@@ -2468,9 +2467,7 @@ impl ReplayStage {
             )
         };
 
-        for &(slot, bank_id) in &slots_to_purge {
-            let _ = slot_event_publisher.publish(&SlotEvent::removed(slot, bank_id.into()));
-        }
+        Self::publish_discarded_banks(slot_event_publisher, &slots_to_purge);
 
         // Mark these banks removed so that any ongoing RPC scans fail.
         // These have to be atomically marked together in the same batch, in order
@@ -2807,9 +2804,7 @@ impl ReplayStage {
             (root_bank, slot_bank_ids_to_purge, removed_banks)
         };
 
-        for &(slot, bank_id) in &slot_bank_ids_to_purge {
-            let _ = slot_event_publisher.publish(&SlotEvent::removed(slot, bank_id.into()));
-        }
+        Self::publish_discarded_banks(slot_event_publisher, &slot_bank_ids_to_purge);
 
         // Mark these banks removed so that any ongoing RPC scans fail.
         // These have to be atomically marked together in the same batch, in order
@@ -4257,11 +4252,6 @@ impl ReplayStage {
                                 tbft_structs.as_deref_mut(),
                             ),
                         );
-                        let _ = slot_event_publisher.publish(&SlotEvent::execution_finished(
-                            bank_slot,
-                            bank.bank_id().into(),
-                            false,
-                        ));
 
                         // don't try to run the below logic to check if the bank is completed
                         continue;
@@ -4294,11 +4284,6 @@ impl ReplayStage {
                                 tbft_structs.as_deref_mut(),
                             ),
                         );
-                        let _ = slot_event_publisher.publish(&SlotEvent::execution_finished(
-                            bank_slot,
-                            bank.bank_id().into(),
-                            false,
-                        ));
                         // don't try to run the remaining normal processing for the completed bank
                         continue;
                     }
@@ -4367,20 +4352,12 @@ impl ReplayStage {
                             tbft_structs.as_deref_mut(),
                         ),
                     );
-                    let _ = slot_event_publisher.publish(&SlotEvent::execution_finished(
-                        bank_slot,
-                        bank.bank_id().into(),
-                        false,
-                    ));
 
                     continue;
                 }
 
-                let _ = slot_event_publisher.publish(&SlotEvent::execution_finished(
-                    bank_slot,
-                    bank.bank_id().into(),
-                    true,
-                ));
+                let _ = slot_event_publisher
+                    .publish(&SlotEvent::frozen(bank_slot, bank.bank_id().into()));
                 {
                     let progress = completed_replay.replay_progress.read().unwrap();
                     let footer = frozen_output
@@ -5398,7 +5375,7 @@ impl ReplayStage {
             bank_forks,
             rpc_subscriptions,
             my_pubkey,
-            |removed_banks| Self::publish_removed_banks(slot_event_publisher, removed_banks),
+            |orphans| Self::publish_discarded_banks(slot_event_publisher, orphans),
             move |bank_forks| {
                 Self::set_progress_and_tower_bft_root(
                     new_root,
@@ -5489,7 +5466,7 @@ impl ReplayStage {
             snapshot_controller,
             highest_super_majority_root,
             drop_bank_sender,
-            |removed_banks| Self::publish_removed_banks(slot_event_publisher, removed_banks),
+            |orphans| Self::publish_discarded_banks(slot_event_publisher, orphans),
             move |bank_forks| {
                 Self::set_progress_and_tower_bft_root(
                     new_root,
@@ -5503,13 +5480,12 @@ impl ReplayStage {
         );
     }
 
-    fn publish_removed_banks(
+    fn publish_discarded_banks(
         slot_event_publisher: &mut Publisher<SlotEvent>,
-        removed_banks: &[BankWithScheduler],
+        discarded_banks: &[(Slot, BankId)],
     ) {
-        for bank in removed_banks {
-            let _ = slot_event_publisher
-                .publish(&SlotEvent::removed(bank.slot(), bank.bank_id().into()));
+        for &(slot, bank_id) in discarded_banks {
+            let _ = slot_event_publisher.publish(&SlotEvent::discarded(slot, bank_id.into()));
         }
     }
 
@@ -5575,7 +5551,7 @@ impl ReplayStage {
             &context.bank_forks,
             context.rpc_subscriptions.as_deref(),
             my_pubkey,
-            |removed_banks| Self::publish_removed_banks(slot_event_publisher, removed_banks),
+            |orphans| Self::publish_discarded_banks(slot_event_publisher, orphans),
             |bank_forks| progress.handle_new_root(bank_forks),
         );
 
