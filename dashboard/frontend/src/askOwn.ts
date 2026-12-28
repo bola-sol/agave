@@ -1,8 +1,9 @@
 /** The Ask page's answers about this validator's own blocks: which requests mean them, and figures
  *  over the blocks it built and the cluster kept, by the Slots page's own arithmetic. */
 
-import { amount, figure, type Series } from "./ask";
+import { amount, type Series } from "./ask";
 import { lasting, thresholdOf, type Answered, type Operation, type Threshold, type ThresholdRead } from "./askFigures";
+import { figure } from "./chart";
 import { earningsTotal } from "./earnings";
 import { headOf } from "./producedIndex";
 import { earnedOf, type BlockHead } from "./produced";

@@ -3,7 +3,6 @@
 
 import type { BlockReply, RangeReply } from "./archive";
 import { leaderAt, NO_LEADER, type LeaderRef } from "./schedule";
-import type { HostRange } from "./ask";
 import type { SlotRange } from "./slotHistory";
 import type { ServerCondition } from "./scheduleConditions";
 import type { Only, SlowCutOffs } from "./scheduleFilters";
@@ -14,6 +13,7 @@ import type {
   Envelope,
   FiguresPage,
   GossipPeers,
+  HostRange,
   LeaderFigures,
   LeaderPath,
   LeaderRow,

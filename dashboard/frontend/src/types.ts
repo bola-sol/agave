@@ -1513,3 +1513,13 @@ export interface Published {
   epoch: { new: EpochInfo };
   peers: { all: Peer[] };
 }
+
+/** What `host.range` answers. */
+export interface HostRange {
+  from: number;
+  to: number;
+  step_ms: number;
+  /** When the readings held begin, or null with none held. */
+  held_from: number | null;
+  series: { key: string; mean: (number | null)[]; max: (number | null)[] }[];
+}

@@ -22,8 +22,6 @@ import {
   asksWhy,
   BIN_COUNT,
   bucket,
-  ceiling,
-  figure,
   inSentence,
   HOST_SERIES,
   HOST_STEP_MILLIS,
@@ -32,7 +30,6 @@ import {
   namesSeries,
   notDrawnNote,
   onWholeSpans,
-  paths,
   readWindow,
   recordedList,
   SERIES,
@@ -42,13 +39,13 @@ import {
   WINDOWS,
   windowShort,
   type Bins,
-  type HostRange,
   type Series,
   type WindowRows,
   anchorOf,
   slotAfter,
   spanLabel,
 } from "../ask";
+import { ceiling, figure, paths } from "../chart";
 import type { SlotRange } from "../slotHistory";
 import {
   answerFigure,
@@ -124,7 +121,7 @@ import { barIndex, nearestIndex, nearestPoint, stepIndex } from "../askPick";
 import { heldShortLabel, type BlockHead } from "../produced";
 import { HOME, openAddress, plainClick, routeAddress, slotAddress } from "../route";
 import type { Store } from "../store";
-import type { EpochEarnings, LeaderSlotCounts, TipRates } from "../types";
+import type { EpochEarnings, HostRange, LeaderSlotCounts, TipRates } from "../types";
 import { useRequests } from "../useStore";
 
 type Answered =
@@ -1377,8 +1374,8 @@ const OwnChart = memo(function OwnChart({
           </span>
         ))}
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" role="img" aria-label="A bar per block of ours">
-          <line className="ask-grid" x1={0} x2={WIDTH} y1={0.5} y2={0.5} />
-          <line className="ask-grid" x1={0} x2={WIDTH} y1={HEIGHT / 2} y2={HEIGHT / 2} />
+          <line className="chart-grid" x1={0} x2={WIDTH} y1={0.5} y2={0.5} />
+          <line className="chart-grid" x1={0} x2={WIDTH} y1={HEIGHT / 2} y2={HEIGHT / 2} />
           {readings.map((reading, index) => (
             <rect
               key={reading.slot}
@@ -1389,10 +1386,10 @@ const OwnChart = memo(function OwnChart({
               height={HEIGHT - y(reading.value)}
             />
           ))}
-          <line className="ask-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
+          <line className="chart-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
           {shown !== undefined && <line className="ask-threshold" x1={0} x2={WIDTH} y1={y(shown)} y2={y(shown)} />}
           {picked !== null && (
-            <line className="ask-cross" x1={(picked + 0.5) * slot} x2={(picked + 0.5) * slot} y1={0} y2={HEIGHT} />
+            <line className="chart-cross" x1={(picked + 0.5) * slot} x2={(picked + 0.5) * slot} y1={0} y2={HEIGHT} />
           )}
         </svg>
         {shown !== undefined && (
@@ -1674,9 +1671,9 @@ const Scatter = memo(function Scatter({
           </span>
         ))}
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" role="img" aria-label="A dot for each pair of readings">
-          <line className="ask-grid" x1={0} x2={WIDTH} y1={0.5} y2={0.5} />
-          <line className="ask-grid" x1={0} x2={WIDTH} y1={HEIGHT / 2} y2={HEIGHT / 2} />
-          <line className="ask-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
+          <line className="chart-grid" x1={0} x2={WIDTH} y1={0.5} y2={0.5} />
+          <line className="chart-grid" x1={0} x2={WIDTH} y1={HEIGHT / 2} y2={HEIGHT / 2} />
+          <line className="chart-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
           <path className="ask-dots" d={dots} />
           {segment && <line className="ask-trend" x1={cx(segment.x1)} x2={cx(segment.x2)} y1={cy(segment.y1)} y2={cy(segment.y2)} />}
           {at && <path className="ask-dot-picked" d={`M${cx(at.x).toFixed(1)} ${cy(at.y).toFixed(1)}h0`} />}
@@ -1900,9 +1897,9 @@ const Chart = memo(function Chart({
           </span>
         ))}
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" role="img" aria-label="The readings over the window">
-          <line className="ask-grid" x1={0} x2={WIDTH} y1={0.5} y2={0.5} />
-          <line className="ask-grid" x1={0} x2={WIDTH} y1={HEIGHT / 2} y2={HEIGHT / 2} />
-          <line className="ask-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
+          <line className="chart-grid" x1={0} x2={WIDTH} y1={0.5} y2={0.5} />
+          <line className="chart-grid" x1={0} x2={WIDTH} y1={HEIGHT / 2} y2={HEIGHT / 2} />
+          <line className="chart-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
           {mark?.spans.map((held) => (
             <rect
               key={held.start}
@@ -1913,13 +1910,13 @@ const Chart = memo(function Chart({
               height={HEIGHT}
             />
           ))}
-          <path className="ask-area" d={area} />
-          <path className="ask-line" d={line} />
+          <path className="chart-area" d={area} />
+          <path className="chart-line" d={line} />
           {shown && <line className="ask-threshold" x1={0} x2={WIDTH} y1={y(shown.threshold)} y2={y(shown.threshold)} />}
           {at !== null && <line className="ask-anchor" x1={x(at)} x2={x(at)} y1={0} y2={HEIGHT} />}
           {picked !== null && value != null && (
             <>
-              <line className="ask-cross" x1={picked * step} x2={picked * step} y1={0} y2={HEIGHT} />
+              <line className="chart-cross" x1={picked * step} x2={picked * step} y1={0} y2={HEIGHT} />
               <path className="ask-dot-picked" d={`M${(picked * step).toFixed(1)} ${y(value).toFixed(1)}h0`} />
             </>
           )}

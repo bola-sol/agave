@@ -1,7 +1,8 @@
 /** Figures the Ask page works out beside a chart: a total, a mean, a peak, a share, or when a series
  *  was over or under a value. The model only names the operation; the value is read here. */
 
-import { amount, figure, namesSeries, SERIES, wholeSpans, type Bins, type Series } from "./ask";
+import { amount, namesSeries, SERIES, wholeSpans, type Bins, type Series } from "./ask";
+import { figure } from "./chart";
 
 /** What Chrome's model is offered; its prompt below was measured with these. */
 export const OPERATIONS = ["chart", "total", "mean", "highest", "lowest", "share", "when_above", "when_below"] as const;

@@ -5,18 +5,18 @@
 import {
   amount,
   bucket,
-  figure,
   inSentence,
   wholeSpans,
   type Bins,
-  type HostRange,
   type HostSeries,
   type Series,
   type SlotSeries,
 } from "./ask";
 import type { Figure } from "./askFigures";
 import type { OwnReading } from "./askOwn";
+import { figure } from "./chart";
 import type { WireRow } from "./slotHistory";
+import type { HostRange } from "./types";
 
 export interface Pair {
   x: number;

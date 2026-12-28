@@ -12447,31 +12447,6 @@ body {
   color: var(--text-faint);
 }
 
-.ask-grid {
-  stroke: var(--border);
-  stroke-width: 1;
-  vector-effect: non-scaling-stroke;
-}
-
-.ask-base {
-  stroke: var(--text-faint);
-  stroke-width: 1;
-  vector-effect: non-scaling-stroke;
-}
-
-.ask-line {
-  fill: none;
-  stroke: var(--text);
-  stroke-width: 1.5;
-  stroke-linejoin: round;
-  stroke-linecap: round;
-  vector-effect: non-scaling-stroke;
-}
-
-.ask-area {
-  fill: color-mix(in srgb, var(--flow) 22%, var(--panel));
-}
-
 .ask-bar {
   fill: color-mix(in srgb, var(--flow) 55%, var(--panel));
 }
@@ -12505,12 +12480,6 @@ body {
 .ask-plot:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 4px;
-}
-
-.ask-cross {
-  stroke: var(--text-dim);
-  stroke-width: 1;
-  vector-effect: non-scaling-stroke;
 }
 
 .ask-dot-picked {
@@ -13498,4 +13467,37 @@ body {
   .lp-row-bar {
     animation: none;
   }
+}
+
+/* ---- a chart over a window: its rules, line, shade and crosshair ---- */
+
+.chart-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-base {
+  stroke: var(--text-faint);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-line {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-area {
+  fill: color-mix(in srgb, var(--flow) 22%, var(--panel));
+}
+
+.chart-cross {
+  stroke: var(--text-dim);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
 }

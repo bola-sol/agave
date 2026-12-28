@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HOST_SERIES, hostBins, SLOT_SERIES, type HostRange } from "./ask";
+import { HOST_SERIES, hostBins, SLOT_SERIES } from "./ask";
 import {
   axisOf,
   blockPairs,
@@ -15,6 +15,7 @@ import {
   within,
 } from "./askRelate";
 import { HAS_BLOCK, HAS_CLOCK, HAS_REPLAY, type WireRow } from "./slotHistory";
+import type { HostRange } from "./types";
 
 const slot = (key: string) => {
   const found = SLOT_SERIES.find((series) => series.key === key);

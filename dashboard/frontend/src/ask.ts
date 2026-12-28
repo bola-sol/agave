@@ -1,8 +1,10 @@
 /** The Ask page's own logic: what can be charted, how a typed request is read, and how the slot
  *  history and the host's readings become charts. */
 
+import { figure } from "./chart";
 import { count } from "./format";
 import { HAS_BLOCK, HAS_CLOCK, HAS_REPLAY, HAS_SHREDS, HAS_TIPS, type SlotRange, type WireRow } from "./slotHistory";
+import type { HostRange } from "./types";
 
 interface Named {
   key: string;
@@ -703,16 +705,6 @@ export function onWholeSpans(bins: Bins): Bins | null {
   };
 }
 
-/** What `host.range` answers. */
-export interface HostRange {
-  from: number;
-  to: number;
-  step_ms: number;
-  /** When the readings held begin, or null with none held. */
-  held_from: number | null;
-  series: { key: string; mean: (number | null)[]; max: (number | null)[] }[];
-}
-
 /** The span of one bin of host readings on the server, which a window is lined up to. */
 export const HOST_STEP_MILLIS = 10_000;
 
@@ -742,60 +734,10 @@ export function hostBins(range: HostRange, series: HostSeries): Bins | null {
   };
 }
 
-export function figure(value: number): string {
-  const size = Math.abs(value);
-  const digits = size >= 100 ? 0 : size >= 10 ? 1 : size >= 1 ? 2 : 3;
-  return value.toLocaleString("en-US", { maximumFractionDigits: digits });
-}
-
 /** A figure in its unit: SOL below one keeps three significant digits, as one block's fees are small. */
 export function amount(value: number, unit: string): string {
   if (unit.startsWith("SOL") && value !== 0 && Math.abs(value) < 1) {
     return value.toLocaleString("en-US", { maximumSignificantDigits: 3 });
   }
   return figure(value);
-}
-
-/** The next round figure at or above the highest reading. */
-export function ceiling(max: number): number {
-  if (max <= 0) return 1;
-  const step = 10 ** Math.floor(Math.log10(max));
-  const nice = [1, 2, 2.5, 5, 10].find((mult) => mult * step >= max) ?? 10;
-  return nice * step;
-}
-
-/** A chart's line and the area under it in a `width` by `height` box, each broken where a span has
- *  no reading. A reading alone between two gaps is a line to itself, which a round cap shows. */
-export function paths(
-  values: readonly (number | null)[],
-  top: number,
-  width: number,
-  height: number,
-): { line: string; area: string } {
-  const step = values.length > 1 ? width / (values.length - 1) : 0;
-  const x = (index: number): string => (index * step).toFixed(1);
-  let line = "";
-  let area = "";
-  let last: number | null = null;
-  let run = 0;
-  const close = (): void => {
-    if (last === null) return;
-    if (run === 1) line += `L${x(last)},${line.slice(line.lastIndexOf(",") + 1)}`;
-    area += `L${x(last)},${height}Z`;
-  };
-  values.forEach((value, index) => {
-    if (value === null) {
-      close();
-      last = null;
-      run = 0;
-      return;
-    }
-    const point = `${x(index)},${(height - (value / top) * height).toFixed(1)}`;
-    line += `${last === null ? "M" : "L"}${point}`;
-    area += last === null ? `M${x(index)},${height}L${point}` : `L${point}`;
-    last = index;
-    run += 1;
-  });
-  close();
-  return { line, area };
 }
