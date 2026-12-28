@@ -1553,7 +1553,8 @@ export interface SkippedTurn {
   slot: number;
   /** When the next block began to arrive. */
   at: number;
-  skipped: number;
+  /** Whether each slot of the turn was skipped, in order, or null where that is not known. */
+  turn: (boolean | null)[];
   /** From the last shred of the block before to the first of the block after, or null where either
    *  was not timed live. */
   gap_ms: number | null;

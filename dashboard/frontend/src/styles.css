@@ -13120,6 +13120,28 @@ button.expand-row:hover {
   background: var(--panel-raised);
 }
 
+.turn-circles {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.turn-circles i {
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--text-dim);
+  border-radius: 50%;
+}
+
+.turn-circles .is-skipped {
+  border-color: var(--bad);
+  background: var(--bad);
+}
+
+.turn-circles .is-block {
+  border-color: var(--good);
+  background: var(--good);
+}
+
 .expand-leader {
   overflow: hidden;
   white-space: nowrap;

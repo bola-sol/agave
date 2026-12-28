@@ -1,7 +1,7 @@
 /** The expanded view of a panel: its figures over a window, a chart each on one time axis. */
 
 import { ceiling, figure as amount } from "./chart";
-import type { HostRange, SlotChart, TopBlock } from "./types";
+import type { HostRange, SkippedTurn, SlotChart, TopBlock } from "./types";
 
 export type Expandable = "slots" | "replay" | "network" | "machine" | "transactions";
 
@@ -34,6 +34,8 @@ export interface Figure {
   bars?: boolean;
   /** Its heading in the list of blocks, where the label alone would lack its unit. */
   column?: string;
+  /** Told by a circle for each slot of the turn. */
+  circles?: boolean;
   /** What follows the figure where its unit is not beside it. */
   suffix?: string;
 }
@@ -148,7 +150,7 @@ export const PANELS: Record<Expandable, Panel> = {
       heading: "Latest skipped turns in this window",
       here: "skipped here: ",
       figures: [
-        { key: "skipped", label: "Skipped", unit: "slots", scale: 1, tone: "bad", suffix: " of 4" },
+        { key: "skipped", label: "Skipped", unit: "slots", scale: 1, tone: "bad", circles: true },
         { key: "gap_ms", label: "Time without a block", unit: "ms", scale: 1, tone: "good", suffix: " ms" },
       ],
     },
@@ -235,14 +237,29 @@ export function slotKeys({ ranked, slots }: Panel): string[] {
   return [...new Set([...listed, ...slots].map(({ key }) => key))];
 }
 
+/** A row of the panel's list: a block, or a turn with slots skipped. */
+export interface Listed extends TopBlock {
+  turn?: SkippedTurn["turn"];
+}
+
 /** What the panel lists of an answer, and the figure each value of a row is. */
-export function listed({ ranked }: Panel, chart: SlotChart): { keys: string[]; rows: TopBlock[] } {
+export function listed({ ranked }: Panel, chart: SlotChart): { keys: string[]; rows: Listed[] } {
   return ranked?.turns
     ? {
-        keys: ["skipped", "gap_ms"],
-        rows: chart.skipped_turns.map(({ slot, at, skipped, gap_ms }) => ({ slot, at, values: [skipped, gap_ms] })),
+        keys: ["gap_ms"],
+        rows: chart.skipped_turns.map(({ slot, at, turn, gap_ms }) => ({ slot, at, turn, values: [gap_ms] })),
       }
     : { keys: chart.series.map(({ key }) => key), rows: chart.top };
+}
+
+/** Which slots of a turn were skipped, in words. */
+export function skippedText(turn: SkippedTurn["turn"]): string {
+  const skipped = turn.flatMap((slot, index) => (slot === true ? [index + 1] : []));
+  if (skipped.length === turn.length) return `All ${turn.length} slots skipped`;
+  const last = skipped.pop();
+  return skipped.length === 0
+    ? `Slot ${last} of ${turn.length} skipped`
+    : `Slots ${skipped.join(", ")} and ${last} of ${turn.length} skipped`;
 }
 
 /** A value already in the figure's unit, as the charts and the list print it. */
