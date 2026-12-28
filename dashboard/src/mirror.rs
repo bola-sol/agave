@@ -43,7 +43,7 @@ use {
     solana_leader_schedule::NUM_CONSECUTIVE_LEADER_SLOTS,
     solana_pubkey::Pubkey,
     solana_signature::Signature,
-    solana_slot_history::SlotHistory,
+    solana_slot_history::{Check, SlotHistory},
     std::{
         collections::{BTreeMap, BTreeSet, HashMap},
         net::SocketAddr,
@@ -536,6 +536,10 @@ struct State {
     info_changes: Vec<(Pubkey, ValidatorInfo)>,
     ledger: BTreeMap<Slot, LedgerSlot>,
     rooted: BTreeSet<Slot>,
+    /// Slots a rooted bank's parent shows were passed over.
+    skipped: BTreeSet<Slot>,
+    /// Where the slot history the validator last sent ends. Past it, one missing may be a lost event.
+    history_sent_to: Slot,
     /// The bank each rooted slot was rooted with.
     rooted_banks: BTreeMap<Slot, u64>,
     /// Footers of frozen banks above the root, by slot and bank.
@@ -934,6 +938,7 @@ impl Mirror {
             // Bank forks keeps the root and drops the banks below it.
             state.frozen = state.frozen.split_off(&slot);
             state.rooted = state.rooted.split_off(&slot.saturating_sub(LEDGER_KEPT));
+            state.skipped = state.skipped.split_off(&slot.saturating_sub(LEDGER_KEPT));
             state.rooted_banks = state
                 .rooted_banks
                 .split_off(&slot.saturating_sub(LEDGER_KEPT));
@@ -1039,6 +1044,7 @@ impl Mirror {
             }
         }
         history.next_slot = parts.first().map_or(0, |part| part.next_slot);
+        state.history_sent_to = history.next_slot;
         // Roots that arrived after the validator read the history, in order.
         for slot in state.rooted.range(history.next_slot..) {
             history.add(*slot);
@@ -1231,6 +1237,7 @@ impl Mirror {
         let slot = bank.event.slot;
         for skipped in bank.event.parent_slot.saturating_add(1)..slot {
             state.blocks.insert(skipped, missing_block(skipped));
+            state.skipped.insert(skipped);
         }
         if state
             .root_bank
@@ -1648,9 +1655,27 @@ impl Source for Mirror {
     fn is_root(&self, slot: Slot) -> bool {
         let state = self.state.read().unwrap();
         state.rooted.contains(&slot)
-            || state.shared.history.as_ref().is_some_and(|history| {
-                matches!(history.check(slot), solana_slot_history::Check::Found)
-            })
+            || state
+                .shared
+                .history
+                .as_ref()
+                .is_some_and(|history| matches!(history.check(slot), Check::Found))
+    }
+    /// By the events themselves: `chain` marks every slot between two roots skipped, lost or not.
+    fn check_slot(&self, slot: Slot, _chain: &SlotHistory) -> Check {
+        let state = self.state.read().unwrap();
+        if state.rooted.contains(&slot) {
+            return Check::Found;
+        }
+        if state.skipped.contains(&slot) {
+            return Check::NotFound;
+        }
+        state
+            .shared
+            .history
+            .as_ref()
+            .filter(|_| slot < state.history_sent_to)
+            .map_or(Check::Future, |history| history.check(slot))
     }
     /// A block reads as full once its transactions have arrived too, which follow its fill.
     fn is_full(&self, slot: Slot) -> bool {
@@ -2591,6 +2616,42 @@ mod tests {
         mirror.apply_rooted(22, 5);
         mirror.apply_block(&footer_of(22, 5, 220));
         assert!(matches!(mirror.block(22, 30), Block::Footer(facts) if facts.close_nanos == 220));
+    }
+
+    #[test]
+    fn test_a_lost_root_is_not_a_skip() {
+        use solana_core::bank_state_events::history_events;
+
+        let mirror = Mirror::new(Arc::new(RwLock::new(ValidatorStartProgress::Running)));
+        let mut sent = SlotHistory::default();
+        sent.add(1);
+        for event in history_events(&sent, 1) {
+            mirror.apply_history(&event);
+        }
+        for (slot, parent_slot) in [(2, 1), (3, 2), (4, 2), (5, 4), (6, 5)] {
+            mirror.apply_frozen(&BankFrozenEvent {
+                slot,
+                parent_slot,
+                ..empty_frozen()
+            });
+        }
+        // 3 was passed over; the root of 5 never arrives.
+        for slot in [2, 4, 6] {
+            mirror.apply_rooted(slot, 0);
+        }
+        let chain = mirror.root_bank().get_slot_history().unwrap();
+        let check = |slot| (mirror.is_root(slot), mirror.check_slot(slot, &chain));
+        assert_eq!(check(2), (true, Check::Found));
+        assert_eq!(check(3), (false, Check::NotFound));
+        assert_eq!(check(5), (false, Check::Future));
+        // The validator's next history has it.
+        for slot in [2, 4, 5, 6] {
+            sent.add(slot);
+        }
+        for event in history_events(&sent, 2) {
+            mirror.apply_history(&event);
+        }
+        assert_eq!(check(5), (true, Check::Found));
     }
 
     #[test]

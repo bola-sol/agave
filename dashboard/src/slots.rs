@@ -174,37 +174,42 @@ impl SlotRing {
         }
     }
 
-    pub fn promote(&mut self, up_to: Slot, level: SlotLevel) -> Vec<SlotEntry> {
-        let candidates: Vec<Slot> = self
+    /// Moves the slots up to `up_to` that stand at `from` on to `to`.
+    pub fn promote(&mut self, up_to: Slot, from: SlotLevel, to: SlotLevel) -> Vec<SlotEntry> {
+        let due: Vec<Slot> = self
             .entries
-            .iter()
-            .filter(|(slot, entry)| {
-                **slot <= up_to
-                    && entry.level < level
-                    // A slot that was never produced does not become rooted.
-                    && entry.level != SlotLevel::Incomplete
-            })
+            .range(..=up_to)
+            .filter(|(_, entry)| entry.level == from)
             .map(|(&slot, _)| slot)
             .collect();
-        candidates
-            .into_iter()
-            .filter_map(|slot| self.update(slot, |entry| entry.level = level))
+        due.into_iter()
+            .filter_map(|slot| self.update(slot, |entry| entry.level = to))
             .collect()
     }
 
-    /// The slots below `up_to` never replayed here: skipped, or known only from what followed them.
-    pub fn incomplete_below(&self, up_to: Slot) -> Vec<Slot> {
+    /// The slots the root has reached that are neither rooted nor skipped yet.
+    pub fn unsettled_to(&self, root: Slot) -> Vec<Slot> {
         self.entries
-            .range(..up_to)
-            .filter(|(_, entry)| entry.level == SlotLevel::Incomplete)
+            .range(..=root)
+            .filter(|(_, entry)| entry.level < SlotLevel::Rooted)
             .map(|(&slot, _)| slot)
             .collect()
     }
 
+    /// Sets each slot's level as the chain has it. One skipped loses the block replayed here.
     pub fn settle(&mut self, verdicts: Vec<(Slot, SlotLevel)>) -> Vec<SlotEntry> {
         verdicts
             .into_iter()
-            .filter_map(|(slot, level)| self.update(slot, |entry| entry.level = level))
+            .filter_map(|(slot, level)| {
+                self.update(slot, |entry| {
+                    entry.level = level;
+                    if level == SlotLevel::Skipped {
+                        entry.block = None;
+                        entry.replayed_millis = None;
+                        entry.duration_nanos = None;
+                    }
+                })
+            })
             .collect()
     }
 
@@ -416,38 +421,41 @@ mod tests {
     }
 
     #[test]
-    fn test_promote_advances_replayed_slots_only() {
+    fn test_promote_moves_only_the_slots_at_the_level_before() {
         let mut ring = SlotRing::new(16);
-        ring.update(1, |entry| entry.level = SlotLevel::Completed);
-        ring.update(2, |_| {}); // never replayed
-        ring.update(3, |entry| entry.level = SlotLevel::Completed);
-
-        let promoted = ring.promote(2, SlotLevel::Rooted);
+        for (slot, level) in [
+            (1, SlotLevel::Completed),
+            (2, SlotLevel::Incomplete),
+            (3, SlotLevel::Rooted),
+            (4, SlotLevel::Rooted),
+        ] {
+            ring.update(slot, |entry| entry.level = level);
+        }
+        let promoted = ring.promote(3, SlotLevel::Rooted, SlotLevel::Finalized);
         assert_eq!(promoted.len(), 1);
-        assert_eq!(promoted[0].slot, 1);
-        assert_eq!(ring.get(2).unwrap().level, SlotLevel::Incomplete);
-        assert_eq!(ring.get(3).unwrap().level, SlotLevel::Completed);
+        assert_eq!(promoted[0].slot, 3);
+        let levels: Vec<SlotLevel> = ring.entries.values().map(|entry| entry.level).collect();
+        assert_eq!(
+            levels,
+            [
+                SlotLevel::Completed,
+                SlotLevel::Incomplete,
+                SlotLevel::Finalized,
+                SlotLevel::Rooted
+            ]
+        );
     }
 
     #[test]
-    fn test_promote_does_not_demote() {
+    fn test_every_slot_the_root_has_reached_is_to_be_settled_once() {
         let mut ring = SlotRing::new(16);
-        ring.update(1, |entry| entry.level = SlotLevel::Finalized);
-        assert!(ring.promote(1, SlotLevel::Rooted).is_empty());
-        assert_eq!(ring.get(1).unwrap().level, SlotLevel::Finalized);
-    }
-
-    #[test]
-    fn test_only_slots_never_replayed_below_the_root_are_to_be_judged() {
-        let mut ring = SlotRing::new(16);
-        ring.update(1, |entry| entry.level = SlotLevel::Completed);
-        ring.update(2, |_| {});
-        ring.update(3, |_| {});
-        assert_eq!(ring.incomplete_below(3), [2]);
-        let settled = ring.settle(vec![(2, SlotLevel::Skipped)]);
-        assert_eq!(settled.len(), 1);
-        assert_eq!(settled[0].slot, 2);
-        assert!(ring.incomplete_below(3).is_empty());
-        assert_eq!(ring.get(1).unwrap().level, SlotLevel::Completed);
+        ring.update(1, |entry| entry.level = SlotLevel::OptimisticallyConfirmed);
+        for slot in 2..=4 {
+            ring.update(slot, |_| {});
+        }
+        assert_eq!(ring.unsettled_to(3), [1, 2, 3]);
+        let settled = ring.settle(vec![(1, SlotLevel::Rooted), (2, SlotLevel::Skipped)]);
+        assert_eq!(settled.len(), 2);
+        assert_eq!(ring.unsettled_to(3), [3]);
     }
 }

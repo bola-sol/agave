@@ -13,6 +13,7 @@ use {
         BankNotification, BankNotificationReceiver,
     },
     solana_runtime::bank_forks::SharableBanks,
+    solana_slot_history::{Check, SlotHistory},
     std::{
         net::SocketAddr,
         path::PathBuf,
@@ -54,6 +55,9 @@ pub trait Source: Send + Sync {
     fn first_shred_time(&self, slot: Slot) -> Option<u64>;
     fn parent_of(&self, slot: Slot) -> Option<Slot>;
     fn is_root(&self, slot: Slot) -> bool;
+    /// What became of a slot at or below the root, by `chain`, the root bank's slot history. `Future`
+    /// where that is not certain yet.
+    fn check_slot(&self, slot: Slot, chain: &SlotHistory) -> Check;
     fn is_full(&self, slot: Slot) -> bool;
     fn lowest_slot(&self) -> Slot;
     fn ledger_path(&self) -> PathBuf;
@@ -226,6 +230,9 @@ impl Source for Direct {
     }
     fn is_root(&self, slot: Slot) -> bool {
         self.ctx.blockstore.is_root(slot)
+    }
+    fn check_slot(&self, slot: Slot, chain: &SlotHistory) -> Check {
+        chain.check(slot)
     }
     fn is_full(&self, slot: Slot) -> bool {
         self.ctx.blockstore.is_full(slot)

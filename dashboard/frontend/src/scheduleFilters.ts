@@ -21,7 +21,7 @@ export const ONLY_LABELS: Record<Only, string> = {
 };
 
 export const ONLY_TITLES: Record<Only, string> = {
-  skipped: "Slots the leader did not produce.",
+  skipped: "Slots with no block on the chain.",
   slow: "Slots in the slowest 5% for their place in the turn.",
   left_out: "Slots whose reward certificate left our vote out.",
   few_transactions: `Blocks with fewer than ${FEW_TRANSACTIONS} transactions.`,
