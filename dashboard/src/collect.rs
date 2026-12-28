@@ -99,7 +99,7 @@ fn json_or_null<T: Serialize>(value: &T) -> Arc<str> {
 const LEADER_TRAITS_EVERY: Duration = Duration::from_secs(10);
 
 /// The tip counts the slot still arriving, so a node in step reads a slot or two behind it.
-const IN_STEP_SLOTS: u64 = 4;
+pub(crate) const IN_STEP_SLOTS: u64 = 4;
 /// Parents walked down from the tip before the rest of the distance is counted in slots.
 const BEHIND_WALK_BLOCKS: u64 = 32;
 const SNAPSHOT_READ: Duration = Duration::from_secs(1);
@@ -638,6 +638,8 @@ pub struct Collector {
     produced_settled_to: Slot,
     /// What the rewind log held of ours, until it has been read and merged.
     refill: Option<crossbeam_channel::Receiver<Refilled>>,
+    /// Read-back slots the ledger has yet to judge, waiting for the root to pass them.
+    unsettled: Vec<Slot>,
     snapshots: SnapshotTracker,
     snapshots_read_at: Instant,
 }
@@ -744,6 +746,7 @@ impl Collector {
             produced_unsent: false,
             produced_settled_to: 0,
             refill: None,
+            unsettled: Vec::new(),
             snapshots: SnapshotTracker::default(),
             snapshots_read_at: now.checked_sub(SNAPSHOT_READ).unwrap_or(now),
         }
@@ -1664,6 +1667,7 @@ impl Collector {
         );
         self.produced_settled_to = root;
         let refilled = self.merge_refill(root);
+        self.settle_read_back(root);
         let retimed = self.retime(&became_full, &mut changed);
 
         // The loop above no longer covers slots that have fallen out of bank
@@ -1707,6 +1711,29 @@ impl Collector {
         }
     }
 
+    /// Read-back rows the recording left below rooted, judged by the ledger once the root passes
+    /// them; judged before the history is locked.
+    fn settle_read_back(&mut self, root: Slot) {
+        if self.unsettled.is_empty() {
+            return;
+        }
+        let blockstore = &self.ctx.blockstore;
+        let (verdicts, waiting) = judge_slots(
+            std::mem::take(&mut self.unsettled),
+            root,
+            blockstore.lowest_slot(),
+            |slot| blockstore.is_root(slot),
+        );
+        self.unsettled = waiting;
+        if verdicts.is_empty() {
+            return;
+        }
+        let mut history = self.history.write().unwrap();
+        for (slot, level) in verdicts {
+            history.settle(slot, level);
+        }
+    }
+
     /// Merges what the rewind log held of ours once read, and returns whether any block was added.
     /// Kept: blocks older than the ledger, rooted ones, and those above the root, checked later.
     fn merge_refill(&mut self, root: Slot) -> bool {
@@ -1725,8 +1752,10 @@ impl Collector {
             waterfalls,
             costs,
             fees,
+            unsettled,
             ..
         } = refilled;
+        self.unsettled = unsettled;
         let read = blocks.len();
         let blockstore = &self.ctx.blockstore;
         let lowest = blockstore.lowest_slot();
@@ -2706,6 +2735,35 @@ pub(crate) fn system_time_nanos(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64
+}
+
+/// The ledger's word on each of `slots` the root has passed, rooted or skipped, and those still
+/// above it. Below what the ledger holds a slot stays as recorded.
+fn judge_slots(
+    slots: Vec<Slot>,
+    root: Slot,
+    lowest: Slot,
+    is_root: impl Fn(Slot) -> bool,
+) -> (Vec<(Slot, SlotLevel)>, Vec<Slot>) {
+    let mut verdicts = Vec::new();
+    let mut waiting = Vec::new();
+    for slot in slots {
+        if slot < lowest {
+            continue;
+        }
+        if slot > root {
+            waiting.push(slot);
+            continue;
+        }
+        // Finalized, as a live row at or below the root rests.
+        let level = if is_root(slot) {
+            SlotLevel::Finalized
+        } else {
+            SlotLevel::Skipped
+        };
+        verdicts.push((slot, level));
+    }
+    (verdicts, waiting)
 }
 
 #[cfg(test)]
@@ -4308,6 +4366,73 @@ mod tests {
             .published_key("summary", "produced_refilled")
             .unwrap();
         assert!(refilled.ends_with(r#""value":3}"#), "{refilled}");
+    }
+
+    #[test]
+    fn test_read_back_slots_are_settled_by_the_ledger_as_the_root_passes_them() {
+        use crate::{
+            history::ReadBack,
+            slots::{BlockDetail, SlotEntry},
+        };
+
+        let completed = |slot: Slot| SlotEntry {
+            slot,
+            level: SlotLevel::Completed,
+            mine: false,
+            block: Some(BlockDetail {
+                transactions: 10,
+                non_vote_transactions: 4,
+                failed_transactions: 0,
+                entries: 0,
+                block_cost: 1,
+                block_cost_limit: 1,
+                account_cost_limit: 1,
+                total_fees: 5000,
+                priority_fees: 0,
+                tips: None,
+                replay_micros: None,
+            }),
+            duration_nanos: None,
+            time_millis: None,
+            shreds: None,
+            replayed_millis: None,
+            reward: None,
+            left_out: None,
+        };
+        let mut history = SlotHistory::new(64);
+        let mut fill = ReadBack::new(64);
+        for slot in [2, 4, 5, 9] {
+            fill.apply(&completed(slot), 1, false);
+        }
+        assert_eq!(history.merge_read_back(fill.history(), 0, 64), 4);
+        let (verdicts, waiting) = judge_slots(vec![9, 5, 4, 2], 6, 3, |slot| slot == 4);
+        for (slot, level) in verdicts {
+            history.settle(slot, level);
+        }
+        let level = |slot: Slot| history.get(slot).map(|row| row.level);
+        assert_eq!(level(4), Some(SlotLevel::Finalized as u8));
+        assert_eq!(level(5), Some(SlotLevel::Skipped as u8));
+        // Below the ledger it stays as recorded; above the root it waits.
+        assert_eq!(level(2), Some(SlotLevel::Completed as u8));
+        assert_eq!(level(9), Some(SlotLevel::Completed as u8));
+        assert_eq!(waiting, [9]);
+    }
+
+    #[test]
+    fn test_unsettled_read_back_slots_reach_the_collector_with_the_refill() {
+        let harness = fixture();
+        harness.advance_to(2);
+        let mut collector = harness.collector();
+        let (sender, receiver) = crossbeam_channel::bounded(1);
+        sender
+            .send(Refilled {
+                unsettled: vec![9_000],
+                ..Refilled::default()
+            })
+            .unwrap();
+        collector.refill_from(receiver);
+        collector.tick();
+        assert_eq!(collector.unsettled, [9_000]);
     }
 
     #[test]

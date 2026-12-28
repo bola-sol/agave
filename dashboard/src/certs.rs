@@ -4,7 +4,7 @@
 
 use {
     agave_votor_messages::reward_certificate::NUM_SLOTS_FOR_REWARD,
-    serde::Serialize,
+    serde::{Deserialize, Serialize},
     solana_clock::{Epoch, Slot},
     solana_entry::block_component::{
         BlockComponent, BlockFooterV1, VersionedBlockFooter, VersionedBlockMarker,
@@ -41,7 +41,7 @@ const PENDING_VOTES: usize = 4096;
 const LOST_LEADERS: usize = 3;
 
 /// The certificate for slot N can only be written by the leader of slot N+8.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reward {
     Paid,
