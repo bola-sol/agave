@@ -89,6 +89,7 @@ export const ExpandPanel = memo(function ExpandPanel({
   const node = useRef<HTMLDialogElement>(null);
   const pressedOutside = useRef(false);
   const rewind = useRewind();
+  useLastEpochsLeaders(drawn);
 
   useLayoutEffect(() => {
     const dialog = node.current;
@@ -208,6 +209,20 @@ export const ExpandPanel = memo(function ExpandPanel({
     </dialog>
   );
 });
+
+/** Asks for the previous epoch's schedule where the window reaches into it, and draws again once a
+ *  schedule or a name lands. */
+function useLastEpochsLeaders(drawn: Drawn | null): void {
+  const live = useRequests();
+  useStoreValue((store) => store.getLeaderRevision());
+  const epoch = live.get("epoch", "new");
+  const oldest = drawn !== null && typeof drawn.slots === "object" ? drawn.slots.first_slot.find((slot) => slot !== null) : null;
+  const before = epoch !== undefined && oldest != null && oldest < epoch.start_slot ? epoch.epoch - 1 : null;
+  useEffect(() => {
+    // Without an answer the leaders stay unnamed.
+    if (before !== null) live.loadEpoch(before).catch(() => undefined);
+  }, [live, before]);
+}
 
 /** Said where a window reaches back past what is held. */
 function beginsText(what: string, answer: Drawn["host"], drawn: Drawn): string {
