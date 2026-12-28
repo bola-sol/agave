@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXPANDABLE, hostTrack, isDue, PANELS, reach, slotTrack, spanAt, stepAt, type Track } from "./expand";
+import { EXPANDABLE, hostRequests, hostTrack, isDue, PANELS, reach, slotTrack, spanAt, stepAt, type Track } from "./expand";
 import type { HostRange, SlotChart } from "./types";
 
 const MOST_POINTS = 240;
@@ -53,7 +53,6 @@ describe("PANELS", () => {
     for (const panel of EXPANDABLE) {
       const { windows, opens, host, slots } = PANELS[panel];
       expect(windows).toContain(opens);
-      expect(host.length).toBeLessThanOrEqual(3);
       expect(slots.length).toBeLessThanOrEqual(5);
       for (const { millis, step } of windows) {
         expect(millis % step).toBe(0);
@@ -61,6 +60,14 @@ describe("PANELS", () => {
         if (host.length > 0) expect(step % 10_000).toBe(0);
       }
     }
+  });
+});
+
+describe("hostRequests", () => {
+  it("asks for every figure once, three at most in a request", () => {
+    expect(hostRequests(PANELS.machine.host)).toEqual([["cpu", "memory", "disk_busy"], ["disk_used"]]);
+    expect(hostRequests(PANELS.network.host)).toEqual([["net_in", "net_out", "udp_drops"]]);
+    expect(hostRequests(PANELS.replay.host)).toEqual([]);
   });
 });
 

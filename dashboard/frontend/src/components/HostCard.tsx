@@ -32,10 +32,11 @@ import {
 import { snapshotWriting, snapshotWritten } from "../snapshot";
 import type { DeviceLoad, FilesystemUsage, ThreadsSample } from "../types";
 import { useStore } from "../useStore";
+import { ExpandButton } from "./ExpandPanel";
 import { Explain, Fold, type FoldRule } from "./primitives";
 
 /** A bar means a container that can fill; load and device saturation get none. */
-export function HostCard(): ReactElement | null {
+export function HostCard({ onExpand }: { onExpand: () => void }): ReactElement | null {
   const store = useStore();
   const host = store.get("summary", "host");
   const samples = store.getThreads();
@@ -92,7 +93,13 @@ export function HostCard(): ReactElement | null {
   const rows = diskRows(host.filesystems, host.devices);
 
   return (
-    <Fold id="machine" title="Machine" summary={summary} rule={rule}>
+    <Fold
+      id="machine"
+      title="Machine"
+      summary={summary}
+      rule={rule}
+      action={<ExpandButton title="Machine" onExpand={onExpand} />}
+    >
       {slowGovernor(host.cpu_governor) && (
         <p className="host-governor">
           <span className="tone-warn">CPU governor {host.cpu_governor}.</span> Voting nodes run{" "}
