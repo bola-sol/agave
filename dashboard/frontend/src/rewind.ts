@@ -389,9 +389,6 @@ export function parseMoment(text: string, now: number): Typed {
 /** Slots past a skipped or untimed one searched for the next with a time. */
 export const LOOK_AHEAD_SLOTS = 64;
 
-/** Slots the validator's history holds, `PACKED_SLOTS` in history.rs. */
-const HISTORY_SLOTS = 432_000;
-
 /** What resolving a typed moment needs, read when Enter is pressed. */
 export interface MomentSource {
   now: number;
@@ -448,7 +445,6 @@ export async function resolveMoment(typed: Typed, source: MomentSource): Promise
       at = held;
     } else {
       const missing = { refused: `${named} is not in the validator's history.` };
-      if (source.tip !== null && slot + LOOK_AHEAD_SLOTS <= source.tip - HISTORY_SLOTS) return missing;
       let found: number | null;
       try {
         found = await historyArrival(slot, source);

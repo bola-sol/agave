@@ -4,6 +4,7 @@
 use {
     crate::{
         catch_up::IN_STEP_SLOTS,
+        collect::{EPOCHS_KEPT, EpochInfo},
         history::{PACKED_SLOTS, ReadBack},
         host_history::{HostHistory, Levels},
         metrics_tap::{SlotCost, SlotWaterfall, keep_newest},
@@ -13,7 +14,7 @@ use {
         turns::LeaderTurn,
     },
     serde::de::DeserializeOwned,
-    solana_clock::Slot,
+    solana_clock::{Epoch, Slot},
     std::collections::BTreeMap,
 };
 
@@ -22,6 +23,9 @@ const PREFIX: &str = r#"{"topic":"summary","key":""#;
 const SLOT_PREFIX: &str = r#"{"topic":"slot","key":""#;
 
 const VALUE: &str = r#"","value":"#;
+
+/// An epoch's record up to its number, the first of its fields.
+const EPOCH_PREFIX: &str = r#"{"topic":"epoch","key":"new","value":{"epoch":"#;
 
 /// What the log held of ours, each slot as last recorded.
 #[derive(Default)]
@@ -38,6 +42,10 @@ pub struct Refilled {
     pub slots: Option<SlotFill>,
     /// Slots read back below rooted, newest first, for the collector to judge.
     pub unsettled: Vec<Slot>,
+    /// The newest epochs' records, oldest first, each as last recorded with its turns.
+    pub epochs: Vec<EpochInfo>,
+    /// Those records' text, parsed once all is read: every segment opens with one.
+    pub epoch_texts: BTreeMap<Epoch, String>,
     pub segments: usize,
     /// Lines with one of our keys that did not parse.
     pub unread: usize,
@@ -80,6 +88,17 @@ fn split_slot(line: &str) -> Option<(&str, &str)> {
     let (_, json) = line.split_once(' ')?;
     let (key, value) = json.strip_prefix(SLOT_PREFIX)?.split_once(VALUE)?;
     Some((key, value.strip_suffix('}')?))
+}
+
+/// An epoch's number and its record's text, where the line holds a record with turns.
+fn split_epoch(line: &str) -> Option<(Epoch, &str)> {
+    let (_, json) = line.split_once(' ')?;
+    let (number, rest) = json.strip_prefix(EPOCH_PREFIX)?.split_once(',')?;
+    if rest.contains(r#""turns":[]"#) {
+        return None;
+    }
+    let (_, value) = json.strip_suffix('}')?.split_once(VALUE)?;
+    Some((number.parse().ok()?, value))
 }
 
 /// The slot rows a recording holds, and which run of the process is being read and whether it was
@@ -247,6 +266,7 @@ impl Refilled {
     /// A slot's entry, or the overview of the newest, each as the collector last sent it.
     fn apply_slot(&mut self, line: &str) {
         let Some((key, value)) = split_slot(line) else {
+            self.apply_epoch(line);
             return;
         };
         let read = match key {
@@ -261,6 +281,16 @@ impl Refilled {
         };
         if read.is_none() {
             self.unread = self.unread.saturating_add(1);
+        }
+    }
+
+    fn apply_epoch(&mut self, line: &str) {
+        let Some((epoch, text)) = split_epoch(line) else {
+            return;
+        };
+        if self.epoch_texts.get(&epoch).is_none_or(|held| held != text) {
+            self.epoch_texts.insert(epoch, text.to_owned());
+            keep_newest(&mut self.epoch_texts, EPOCHS_KEPT);
         }
     }
 
@@ -290,6 +320,12 @@ impl Refilled {
         keep_newest(&mut self.costs, MAX_HELD_BLOCKS);
         let blocks = &self.blocks;
         self.fees.retain(|slot, _| blocks.contains_key(slot));
+        for text in std::mem::take(&mut self.epoch_texts).into_values() {
+            match parse(&text) {
+                Some(record) => self.epochs.push(record),
+                None => self.unread = self.unread.saturating_add(1),
+            }
+        }
     }
 }
 
@@ -950,6 +986,48 @@ mod tests {
         let refilled = read(&log, &listed, || false);
         assert_eq!(slots(&refilled.blocks), [10]);
         assert_eq!(refilled.segments, 2);
+    }
+
+    fn epoch(epoch: Epoch, leader: &str, turns: &[u16]) -> EpochInfo {
+        EpochInfo {
+            epoch,
+            start_slot: epoch.saturating_mul(8),
+            end_slot: epoch.saturating_mul(8).saturating_add(7),
+            slots_in_epoch: 8,
+            my_leader_slots: vec![1, 2],
+            leaders: vec![leader.to_owned()],
+            turns: turns.to_vec(),
+            block_cost_limit: 60,
+            account_cost_limit: 12,
+        }
+    }
+
+    #[test]
+    fn test_the_newest_epochs_read_back_each_as_last_recorded_with_its_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let publish = |publisher: &Publisher, step: &mut dyn FnMut()| {
+            for sent in [
+                epoch(1, "a", &[0, 0]),
+                epoch(2, "b", &[0, 0]),
+                epoch(3, "early", &[0, 0]),
+                epoch(3, "c", &[0, 0]),
+                epoch(4, "d", &[0, 0]),
+                epoch(4, "d", &[]),
+            ] {
+                publisher.publish(crate::proto::TOPIC_EPOCH, "new", &sent);
+                step();
+            }
+        };
+        let refilled = record(dir.path(), publish);
+        assert_eq!(
+            refilled.epochs,
+            [
+                epoch(2, "b", &[0, 0]),
+                epoch(3, "c", &[0, 0]),
+                epoch(4, "d", &[0, 0])
+            ]
+        );
+        assert_eq!(refilled.unread, 0);
     }
 
     #[test]

@@ -378,15 +378,15 @@ export function SchedulePage({
       }
       index.addHistory(first, range.rows);
       setFetched((was) => was + 1);
-      // The far side of an epoch boundary needs the previous schedule to name its leaders.
-      if (epoch && first < epoch.start_slot) await requests.loadEpoch(epoch.epoch - 1);
+      // The far side of an epoch boundary needs its own schedule to name its leaders.
+      await requests.loadEpochsFrom(first);
     } catch {
       failedAt.current = Date.now();
     } finally {
       busy.current = false;
       setLoading(false);
     }
-  }, [index, exhausted, requests, epoch]);
+  }, [index, exhausted, requests]);
 
   // What the validator is asked, once typing pauses; the live window is matched here as typed.
   const freshAsk = useMemo(
@@ -430,9 +430,9 @@ export function SchedulePage({
           slow: results.slow,
         });
         results.add(reply.turns, reply.next, epoch, identity, reply.slow);
-        // Turns from the previous epoch need its schedule to name their leaders.
+        // Turns from a past epoch need its schedule to name their leaders.
         const oldest = reply.turns.at(results.forward ? 0 : -1)?.first_slot;
-        if (epoch && oldest !== undefined && oldest < epoch.start_slot) await requests.loadEpoch(epoch.epoch - 1);
+        if (oldest !== undefined) await requests.loadEpochsFrom(oldest);
       } catch {
         failedAt.current = Date.now();
       } finally {

@@ -74,7 +74,7 @@ const HOUR_WINDOW: ChartWindow = { label: "1 hour", millis: HOUR, step: 20 * SEC
 const SIX_HOURS: ChartWindow = { label: "6 hours", millis: 6 * HOUR, step: 2 * MINUTE };
 const REPLAY_QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 5 * SECOND };
 const HOST_QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 10 * SECOND };
-/** An epoch's slots, all the server's slot history holds, and how long they take at 216 ms each. */
+/** An epoch's slots, and how long they take at 216 ms each. */
 const EPOCH_SLOTS = 432_000;
 const EPOCH: ChartWindow = { label: "1 epoch", millis: 239 * 390 * SECOND, step: 390 * SECOND, epoch: true };
 

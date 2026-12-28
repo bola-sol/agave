@@ -281,7 +281,8 @@ somebody watches runs all the time. A page reaches further back than its own
 fifteen minutes by fetching the blocks it needs, and restarts show as gaps.
 At startup the dashboard reads the recording back for our blocks, turns,
 waterfalls, costs and fee tables, so the Slots page keeps them across a restart,
-for every slot's row in the slot history, which the Schedule, its searches and
+for the leader schedules of past epochs, for every slot's row in the slot
+history, which the Schedule, its searches and
 the Ask page and the charts over time read, and for the once-a-second readings
 `host.range` answers from; without the flag those begin again at each start. The
 notarized stake and the finalization path come from block footers and are not
@@ -340,7 +341,7 @@ that `id` alone: `summary.ping`, `summary.displays` for the whole name table,
 for what this node's own certificates left out per validator, both rebuilt
 every five seconds while either is asked for and once a minute otherwise,
 `epoch.query` for a held epoch's schedule, `slot.range` for a run of slots
-out of the packed history, which holds an epoch, `host.range` for up to three
+out of the packed history, which holds two days at 200 ms a slot, `host.range` for up to three
 of the once-a-second readings over a window, out of two days kept in ten-second
 bins, `slot.chart` for up to five of the packed history's figures over a window,
 a mean, a highest block and its slot per step, with the blocks highest by the

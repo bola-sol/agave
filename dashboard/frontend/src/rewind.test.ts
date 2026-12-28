@@ -509,12 +509,9 @@ describe("resolveMoment", () => {
     expect(await resolveMoment(slot(400_400_000), given)).toEqual({ refused: "The validator did not answer." });
   });
 
-  it("refuses slots past the tip or older than the history without asking", async () => {
+  it("refuses a slot past the tip without asking", async () => {
     const { given, asked } = source([timed(now)]);
     expect(await resolveMoment(slot(tip + 1), given)).toEqual({ refused: "Slot 400,500,001 has not been reached." });
-    expect(await resolveMoment(slot(tip - 432_000 - LOOK_AHEAD_SLOTS), given)).toEqual({
-      refused: "Slot 400,067,936 is not in the validator's history.",
-    });
     expect(asked).toEqual([]);
   });
 

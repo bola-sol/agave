@@ -1,5 +1,5 @@
 //! A flat history of what each recent slot contained: fixed-size rows with
-//! only the columns the schedule page draws, an epoch deep.
+//! only the columns the schedule page draws, as deep as the recording.
 
 use {
     crate::{
@@ -10,9 +10,9 @@ use {
     solana_clock::Slot,
 };
 
-/// An epoch, two days at 400 ms, in thirty-eight megabytes, allocated by the service since the
-/// server answers range queries before the collector exists.
-pub const PACKED_SLOTS: usize = 432_000;
+/// Two days at 200 ms, the recording's own reach, in seventy-six megabytes, allocated by the service
+/// since the server answers range queries before the collector exists.
+pub const PACKED_SLOTS: usize = 864_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PackedSlot {
@@ -694,7 +694,7 @@ mod tests {
 
     #[test]
     fn test_a_held_row_stays_eighty_eight_bytes() {
-        // 432,000 of them is the thirty-eight megabytes the ring is sized by.
+        // 864,000 of them is the seventy-six megabytes the ring is sized by.
         assert_eq!(std::mem::size_of::<(Slot, PackedSlot)>(), 88);
     }
 
