@@ -3,7 +3,8 @@
 
 use {
     crate::history::{
-        HAS_BLOCK, HAS_CLOCK, HAS_REPLAY, HAS_SHREDS, MAX_RANGE_SLOTS, PackedSlot, SlotHistory,
+        HAS_BLOCK, HAS_CLOCK, HAS_REPLAY, HAS_SHREDS, HAS_TIPS, MAX_RANGE_SLOTS, PackedSlot,
+        SlotHistory,
     },
     serde::{Deserialize, Serialize},
     solana_clock::Slot,
@@ -32,19 +33,28 @@ pub enum SeriesKey {
     Transactions,
     /// Shreds fetched through repair.
     Repaired,
+    /// Those of the transactions that failed.
+    Failed,
+    /// Lamports, base and priority together.
+    Fees,
+    /// Lamports before any cut; none where the node cannot tell a tip.
+    Tips,
 }
 
 impl SeriesKey {
-    fn read(self, history: &SlotHistory, slot: Slot, row: &PackedSlot) -> Option<u32> {
+    fn read(self, history: &SlotHistory, slot: Slot, row: &PackedSlot) -> Option<u64> {
         let has = |flag: u16| row.flags & flag != 0;
         // A span from catching up measures the backlog, not the block.
         let timed = || history.replay_counts(slot, row);
         match self {
-            Self::Replay => (has(HAS_REPLAY) && timed()).then_some(row.replay_micros),
-            Self::Fill => (has(HAS_SHREDS) && timed()).then_some(row.full_millis),
-            Self::Compute => has(HAS_BLOCK).then_some(row.compute),
-            Self::Transactions => has(HAS_BLOCK).then_some(row.non_votes),
-            Self::Repaired => has(HAS_SHREDS).then_some(row.repaired),
+            Self::Replay => (has(HAS_REPLAY) && timed()).then_some(u64::from(row.replay_micros)),
+            Self::Fill => (has(HAS_SHREDS) && timed()).then_some(u64::from(row.full_millis)),
+            Self::Compute => has(HAS_BLOCK).then_some(u64::from(row.compute)),
+            Self::Transactions => has(HAS_BLOCK).then_some(u64::from(row.non_votes)),
+            Self::Repaired => has(HAS_SHREDS).then_some(u64::from(row.repaired)),
+            Self::Failed => has(HAS_BLOCK).then_some(u64::from(row.failed)),
+            Self::Fees => has(HAS_BLOCK).then_some(row.fees),
+            Self::Tips => (has(HAS_BLOCK) && has(HAS_TIPS)).then_some(row.tips),
         }
     }
 }
@@ -79,7 +89,7 @@ impl ChartParams {
 /// One block's reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Peak {
-    pub value: u32,
+    pub value: u64,
     pub slot: Slot,
     pub at: u64,
 }
@@ -89,7 +99,7 @@ pub struct Peak {
 pub struct SeriesChart {
     pub key: SeriesKey,
     pub mean: Vec<Option<f32>>,
-    pub max: Vec<Option<u32>>,
+    pub max: Vec<Option<u64>>,
     pub max_slot: Vec<Option<Slot>>,
     /// Over the window's blocks, not over its steps.
     pub average: Option<f64>,
@@ -101,7 +111,7 @@ pub struct TopBlock {
     pub slot: Slot,
     pub at: u64,
     /// In the order the series were asked for.
-    pub values: Vec<Option<u32>>,
+    pub values: Vec<Option<u64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -123,7 +133,7 @@ pub struct SlotChart {
 struct Step {
     sum: u64,
     count: u32,
-    max: Option<(u32, Slot)>,
+    max: Option<(u64, Slot)>,
 }
 
 struct Building<'a> {
@@ -160,7 +170,7 @@ impl<'a> Building<'a> {
     /// Slots come newest first.
     fn take(&mut self, history: &SlotHistory, slot: Slot, row: &PackedSlot) {
         let at = row.time_millis;
-        let values: [Option<u32>; MAX_SERIES] = std::array::from_fn(|index| {
+        let values: [Option<u64>; MAX_SERIES] = std::array::from_fn(|index| {
             let key = self.params.series.get(index)?;
             key.read(history, slot, row)
         });
@@ -181,7 +191,7 @@ impl<'a> Building<'a> {
             let (Some(value), Some(step)) = (*value, steps.get_mut(index)) else {
                 continue;
             };
-            step.sum = step.sum.saturating_add(u64::from(value));
+            step.sum = step.sum.saturating_add(value);
             step.count = step.count.saturating_add(1);
             if step.max.is_none_or(|(max, _)| value > max) {
                 step.max = Some((value, slot));
@@ -193,7 +203,7 @@ impl<'a> Building<'a> {
         self.rank(slot, at, &values);
     }
 
-    fn rank(&mut self, slot: Slot, at: u64, values: &[Option<u32>; MAX_SERIES]) {
+    fn rank(&mut self, slot: Slot, at: u64, values: &[Option<u64>; MAX_SERIES]) {
         let Some(value) = values[0] else {
             return;
         };
@@ -382,6 +392,67 @@ mod tests {
             assert_eq!(max(3), [Some(7), Some(7)]);
             assert_eq!(max(4), [Some(1), Some(1)]);
         }
+    }
+
+    #[test]
+    fn test_sums_past_four_sol_come_through_whole() {
+        const PAID: u64 = 7_824_117_096;
+        const TIPPED: u64 = 5_000_000_001;
+        let mut history = SlotHistory::new(64);
+        block(&mut history, 10, AT, 1);
+        history.record_test_row(10, |row| {
+            row.flags |= HAS_TIPS;
+            row.fees = PAID;
+            row.tips = TIPPED;
+        });
+        let mut asked = params(
+            &[SeriesKey::Fees, SeriesKey::Tips],
+            20,
+            AT.saturating_add(1000),
+            1,
+        );
+        asked.top = 1;
+        let chart = chart_of(history, &asked);
+        for (series, paid) in chart.series.iter().zip([PAID, TIPPED]) {
+            assert_eq!(series.max, [Some(paid)]);
+            assert_eq!(series.average, Some(paid as f64));
+            assert_eq!(series.peak.map(|peak| peak.value), Some(paid));
+        }
+        assert_eq!(chart.top[0].values, [Some(PAID), Some(TIPPED)]);
+    }
+
+    #[test]
+    fn test_what_a_block_paid_counts_while_catching_up_and_tips_only_where_told() {
+        let mut history = SlotHistory::new(64);
+        for slot in [10, 11] {
+            block(&mut history, slot, AT.saturating_add(slot), 1);
+            history.record_test_row(slot, |row| {
+                row.failed = 3;
+                row.fees = 5000;
+            });
+        }
+        // A tip of nought is a reading, and one without the flag is not.
+        history.record_test_row(11, |row| row.flags |= HAS_TIPS);
+        // Skipped: a clock, but no block to have paid anything.
+        history.record_test_row(12, |row| {
+            row.flags = HAS_CLOCK;
+            row.time_millis = AT;
+        });
+        history.set_live_from(Slot::MAX);
+        let keys = [SeriesKey::Failed, SeriesKey::Fees, SeriesKey::Tips];
+        let mut asked = params(&keys, 20, AT.saturating_add(1000), 1);
+        asked.top = MAX_TOP;
+        let chart = chart_of(history, &asked);
+        let averages: Vec<_> = chart.series.iter().map(|series| series.average).collect();
+        assert_eq!(averages, [Some(3.0), Some(5000.0), Some(0.0)]);
+        assert_eq!(
+            chart
+                .top
+                .iter()
+                .map(|block| (block.slot, block.values[2]))
+                .collect::<Vec<_>>(),
+            [(11, Some(0)), (10, None)]
+        );
     }
 
     #[test]
