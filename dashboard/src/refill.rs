@@ -36,7 +36,7 @@ pub struct Refilled {
     pub host: Option<HostHistory>,
     /// Every slot's row as last recorded; `None` with none read, and once the service has taken it.
     pub slots: Option<SlotFill>,
-    /// Slots read back below rooted, newest first, for the collector to have the ledger judge.
+    /// Slots read back below rooted, newest first, for the collector to judge.
     pub unsettled: Vec<Slot>,
     pub segments: usize,
     /// Lines with one of our keys that did not parse.

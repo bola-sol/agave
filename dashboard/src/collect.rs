@@ -35,6 +35,7 @@ use {
     },
     solana_rpc_client_types::request::DELINQUENT_VALIDATOR_SLOT_DISTANCE,
     solana_runtime::bank::{Bank, VATHealthError},
+    solana_slot_history::Check,
     solana_time_utils::timestamp,
     solana_vote_interface::state::VoteStateV4,
     std::{
@@ -1667,7 +1668,7 @@ impl Collector {
         );
         self.produced_settled_to = root;
         let refilled = self.merge_refill(root);
-        self.settle_read_back(root);
+        self.settle_read_back(root_bank);
         let retimed = self.retime(&became_full, &mut changed);
 
         // The loop above no longer covers slots that have fallen out of bank
@@ -1711,19 +1712,19 @@ impl Collector {
         }
     }
 
-    /// Read-back rows the recording left below rooted, judged by the ledger once the root passes
-    /// them; judged before the history is locked.
-    fn settle_read_back(&mut self, root: Slot) {
-        if self.unsettled.is_empty() {
+    /// Read-back rows the recording left below rooted, judged once the root passes them, by the
+    /// chain's own record: the ledger lacks the blocks a newer snapshot passed over.
+    fn settle_read_back(&mut self, root_bank: &Bank) {
+        let root = root_bank.slot();
+        // Read only when a slot has come due: the sysvar is a 128 KB bitmap.
+        if !self.unsettled.iter().any(|slot| *slot <= root) {
             return;
         }
-        let blockstore = &self.ctx.blockstore;
-        let (verdicts, waiting) = judge_slots(
-            std::mem::take(&mut self.unsettled),
-            root,
-            blockstore.lowest_slot(),
-            |slot| blockstore.is_root(slot),
-        );
+        let Some(chain) = root_bank.get_slot_history() else {
+            return;
+        };
+        let (verdicts, waiting) =
+            judge_slots(std::mem::take(&mut self.unsettled), |slot| chain.check(slot));
         self.unsettled = waiting;
         if verdicts.is_empty() {
             return;
@@ -2737,31 +2738,22 @@ pub(crate) fn system_time_nanos(time: SystemTime) -> u64 {
         .as_nanos() as u64
 }
 
-/// The ledger's word on each of `slots` the root has passed, rooted or skipped, and those still
-/// above it. Below what the ledger holds a slot stays as recorded.
+/// The chain's word on each of `slots` it has reached, rooted or skipped, and those it has yet to.
+/// One older than its record stays as recorded.
 fn judge_slots(
     slots: Vec<Slot>,
-    root: Slot,
-    lowest: Slot,
-    is_root: impl Fn(Slot) -> bool,
+    check: impl Fn(Slot) -> Check,
 ) -> (Vec<(Slot, SlotLevel)>, Vec<Slot>) {
     let mut verdicts = Vec::new();
     let mut waiting = Vec::new();
     for slot in slots {
-        if slot < lowest {
-            continue;
+        match check(slot) {
+            // Finalized, as a live row at or below the root rests.
+            Check::Found => verdicts.push((slot, SlotLevel::Finalized)),
+            Check::NotFound => verdicts.push((slot, SlotLevel::Skipped)),
+            Check::Future => waiting.push(slot),
+            Check::TooOld => {}
         }
-        if slot > root {
-            waiting.push(slot);
-            continue;
-        }
-        // Finalized, as a live row at or below the root rests.
-        let level = if is_root(slot) {
-            SlotLevel::Finalized
-        } else {
-            SlotLevel::Skipped
-        };
-        verdicts.push((slot, level));
     }
     (verdicts, waiting)
 }
@@ -4369,7 +4361,7 @@ mod tests {
     }
 
     #[test]
-    fn test_read_back_slots_are_settled_by_the_ledger_as_the_root_passes_them() {
+    fn test_read_back_slots_are_judged_by_the_slot_history() {
         use crate::{
             history::ReadBack,
             slots::{BlockDetail, SlotEntry},
@@ -4405,14 +4397,19 @@ mod tests {
             fill.apply(&completed(slot), 1, false);
         }
         assert_eq!(history.merge_read_back(fill.history(), 0, 64), 4);
-        let (verdicts, waiting) = judge_slots(vec![9, 5, 4, 2], 6, 3, |slot| slot == 4);
+        let (verdicts, waiting) = judge_slots(vec![9, 5, 4, 2], |slot| match slot {
+            2 => Check::TooOld,
+            4 => Check::Found,
+            5 => Check::NotFound,
+            _ => Check::Future,
+        });
         for (slot, level) in verdicts {
             history.settle(slot, level);
         }
         let level = |slot: Slot| history.get(slot).map(|row| row.level);
         assert_eq!(level(4), Some(SlotLevel::Finalized as u8));
         assert_eq!(level(5), Some(SlotLevel::Skipped as u8));
-        // Below the ledger it stays as recorded; above the root it waits.
+        // Older than the chain's record it stays as recorded; not yet reached it waits.
         assert_eq!(level(2), Some(SlotLevel::Completed as u8));
         assert_eq!(level(9), Some(SlotLevel::Completed as u8));
         assert_eq!(waiting, [9]);
@@ -4433,6 +4430,48 @@ mod tests {
         collector.refill_from(receiver);
         collector.tick();
         assert_eq!(collector.unsettled, [9_000]);
+    }
+
+    #[test]
+    fn test_a_read_back_slot_the_ledger_lacks_is_not_skipped_if_the_chain_has_it() {
+        use crate::{history::ReadBack, slots::SlotEntry};
+
+        // The ledger holds neither, as after a start from a newer snapshot.
+        let harness = fixture();
+        harness.advance_to(2);
+        harness.advance_to(4);
+        harness.bank_forks.write().unwrap().set_root(4, None, None);
+        let mut fill = ReadBack::new(harness.history.read().unwrap().capacity());
+        for slot in [2, 3] {
+            let entry = SlotEntry {
+                slot,
+                level: SlotLevel::Completed,
+                mine: false,
+                block: None,
+                duration_nanos: None,
+                time_millis: Some(1_000),
+                shreds: None,
+                replayed_millis: None,
+                reward: None,
+                left_out: None,
+            };
+            fill.apply(&entry, 1, false);
+        }
+        let capacity = harness.history.read().unwrap().capacity();
+        harness
+            .history
+            .write()
+            .unwrap()
+            .merge_read_back(fill.history(), 0, capacity);
+        let mut collector = harness.collector();
+        collector.unsettled = vec![3, 2];
+        let root_bank = harness.bank_forks.read().unwrap().root_bank();
+        collector.settle_read_back(&root_bank);
+        let history = harness.history.read().unwrap();
+        let level = |slot: Slot| history.get(slot).map(|row| row.level);
+        assert_eq!(level(2), Some(SlotLevel::Finalized as u8));
+        assert_eq!(level(3), Some(SlotLevel::Skipped as u8));
+        assert!(collector.unsettled.is_empty());
     }
 
     #[test]

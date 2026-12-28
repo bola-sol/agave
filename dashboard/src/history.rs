@@ -274,7 +274,7 @@ impl SlotHistory {
         taken
     }
 
-    /// Sets a read-back row's level once the ledger has judged it; a skipped slot loses its block.
+    /// Sets a read-back row's level once the chain has judged it; a skipped slot loses its block.
     pub fn settle(&mut self, slot: Slot, level: SlotLevel) {
         let index = self.index(slot);
         let Some((held, row)) = self.rows.get_mut(index) else {
@@ -297,7 +297,7 @@ impl SlotHistory {
         slot >= self.live_from
     }
 
-    /// The slots of read-back rows the ledger has yet to judge, newest first, `cap` at most.
+    /// The slots of read-back rows yet to be judged, newest first, `cap` at most.
     pub fn unsettled(&self, cap: usize) -> Vec<Slot> {
         let mut slots: Vec<Slot> = self
             .rows

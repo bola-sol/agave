@@ -171,7 +171,7 @@ impl DashboardService {
                         log::info!(
                             "dashboard: read back {} blocks, {} turns and {rows} slot rows from \
                              {entries} slot entries in {} segments in {:?}, {} lines unread, {} \
-                             slots left for the ledger to judge",
+                             slots left to judge",
                             refilled.blocks.len(),
                             refilled.turns.len(),
                             refilled.segments,
