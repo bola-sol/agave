@@ -1,15 +1,16 @@
-//! Host readings kept in ten-second bins for two days, so a page can chart them over hours. Filled
-//! as the meters read, and at startup from what the feed's recording holds.
+//! Once-a-second readings of the host and of transactions kept in ten-second bins for two days, so a
+//! page can chart them over hours. Filled as the meters read, and at startup from what the feed's
+//! recording holds.
 
 use {
-    crate::meters::{Host, Network},
+    crate::meters::{Host, Network, Tps},
     serde::{Deserialize, Serialize},
     std::collections::HashMap,
 };
 
 pub const BIN_MILLIS: u64 = 10_000;
 
-/// Two days of bins, the recording's own reach, in about two megabytes.
+/// Two days of bins, the recording's own reach, in about two and a half megabytes.
 pub const BINS: usize = 17_280;
 
 /// The most points one reply draws per series.
@@ -28,7 +29,7 @@ const MAX_RECORDED_QUIET_MILLIS: u64 = 660_000;
 /// The meters read once a second, so a recorded change came within about that.
 const READING_SECONDS: f64 = 1.0;
 
-const SERIES: usize = 9;
+const SERIES: usize = 11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,6 +50,10 @@ pub enum SeriesKey {
     DiskBusy,
     /// Datagrams a second the kernel dropped on the validator's ports.
     UdpDrops,
+    /// Transactions a second, votes and failures among them.
+    Tps,
+    /// Failures a second among those that are not votes.
+    FailedTps,
 }
 
 impl SeriesKey {
@@ -160,6 +165,12 @@ impl From<RecordedHost> for HostReading {
 struct RecordedNetwork {
     received_per_second: u64,
     sent_per_second: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RecordedTps {
+    total: f64,
+    non_vote_failed: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -318,6 +329,15 @@ impl HostHistory {
         );
     }
 
+    pub fn note_tps(&mut self, at_ms: u64, tps: &Tps) {
+        self.add_tps(at_ms, tps.total, tps.non_vote_failed);
+    }
+
+    fn add_tps(&mut self, at_ms: u64, total: f64, failed: f64) {
+        self.add(at_ms, SeriesKey::Tps, Some(total));
+        self.add(at_ms, SeriesKey::FailedTps, Some(failed));
+    }
+
     fn add_drops(&mut self, at_ms: u64, count: u64, seconds: f64) {
         if let Some(bin) = self
             .row(at_ms)
@@ -400,7 +420,7 @@ impl HostHistory {
         }
     }
 
-    /// One recorded feed line's value by its key: `None` for a key that is not a host reading,
+    /// One recorded feed line's value by its key: `None` for a key that is not kept here,
     /// otherwise whether it was read. A segment's `opening` copy of the host or network value was
     /// counted when first sent and is passed over.
     pub fn note_recorded(
@@ -425,6 +445,9 @@ impl HostHistory {
                         },
                     )
                 })
+                .is_ok(),
+            "tps_sample" => serde_json::from_str::<RecordedTps>(value)
+                .map(|tps| self.add_tps(at_ms, tps.total, tps.non_vote_failed))
                 .is_ok(),
             "ingest_paths" => serde_json::from_str::<RecordedIngest>(value)
                 .map(|ingest| {
@@ -902,7 +925,21 @@ mod tests {
             Some(true)
         );
         assert_eq!(history.note_recorded(T, "host", "[1,2", false), Some(false));
-        assert_eq!(history.note_recorded(T, "tps_sample", "{}", false), None);
+        assert_eq!(
+            history.note_recorded(
+                T,
+                "tps_sample",
+                r#"{"slot":7,"timestamp_nanos":1,"total":2100.5,"vote":0.0,"non_vote_success":1600.5,"non_vote_failed":500.0}"#,
+                false
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            history.note_recorded(T, "tps_sample", "{}", false),
+            Some(false)
+        );
+        // Each segment opens with the last five minutes again, which were counted as they came.
+        assert_eq!(history.note_recorded(T, "tps_history", "[]", true), None);
 
         let range = history.range(
             &[SeriesKey::Cpu, SeriesKey::NetIn, SeriesKey::UdpDrops],
@@ -912,6 +949,14 @@ mod tests {
         );
         let means: Vec<_> = range.series.iter().map(|series| series.mean[0]).collect();
         assert_eq!(means, [Some(0.38), Some(600.0), Some(2.0)]);
+        let tps = history.range(
+            &[SeriesKey::Tps, SeriesKey::FailedTps],
+            T,
+            T.saturating_add(10_000),
+            1,
+        );
+        assert_eq!(tps.series[0].mean, [Some(2100.5)]);
+        assert_eq!(tps.series[1].mean, [Some(500.0)]);
     }
 
     #[test]
@@ -1153,17 +1198,19 @@ mod tests {
     #[test]
     fn test_series_keys_are_named_in_snake_case_on_the_wire() {
         let keys: Vec<SeriesKey> =
-            serde_json::from_str(r#"["cpu","validator_memory","net_in","udp_drops"]"#).unwrap();
+            serde_json::from_str(r#"["cpu","validator_memory","net_in","udp_drops","failed_tps"]"#)
+                .unwrap();
         assert_eq!(
             keys,
             [
                 SeriesKey::Cpu,
                 SeriesKey::ValidatorMemory,
                 SeriesKey::NetIn,
-                SeriesKey::UdpDrops
+                SeriesKey::UdpDrops,
+                SeriesKey::FailedTps
             ]
         );
         assert!(serde_json::from_str::<Vec<SeriesKey>>(r#"["swap"]"#).is_err());
-        assert_eq!(SeriesKey::UdpDrops as usize, SERIES.saturating_sub(1));
+        assert_eq!(SeriesKey::FailedTps as usize, SERIES.saturating_sub(1));
     }
 }

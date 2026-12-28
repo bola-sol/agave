@@ -178,7 +178,7 @@ impl Refilled {
                 parse(value).map(|behind: Option<u64>| self.fill().note_behind(behind))
             }
             "caught_up_time_nanos" => parse(value).map(|_: u64| self.fill().note_caught()),
-            "host" | "network" | "ingest_paths" => self
+            "host" | "network" | "ingest_paths" | "tps_sample" => self
                 .host
                 .get_or_insert_with(HostHistory::new)
                 .note_recorded(at_ms, key, value, opening)
@@ -594,6 +594,26 @@ mod tests {
         assert_eq!(range.series[0].max, [Some(300.0)]);
         assert_eq!(range.held_from, Some(1_000_000));
         assert_eq!(refilled.unread, 1);
+    }
+
+    #[test]
+    fn test_transactions_a_second_are_binned_by_when_they_were_recorded() {
+        use crate::host_history::SeriesKey;
+
+        let sample = |total: f64| serde_json::json!({ "slot": 1, "total": total, "non_vote_failed": total / 4.0 });
+        let dir = tempfile::tempdir().unwrap();
+        let refilled = record(dir.path(), |publisher, step| {
+            for total in [1000.0, 2000.0, 3000.0] {
+                publisher.publish_ephemeral(TOPIC_SUMMARY, "tps_sample", &sample(total));
+                step();
+            }
+        });
+        let keys = [SeriesKey::Tps, SeriesKey::FailedTps];
+        let range = refilled.host.unwrap().range(&keys, 1_000_000, 1_010_000, 1);
+        assert_eq!(range.series[0].mean, [Some(2000.0)]);
+        assert_eq!(range.series[0].max, [Some(3000.0)]);
+        assert_eq!(range.series[1].mean, [Some(500.0)]);
+        assert_eq!(refilled.unread, 0);
     }
 
     #[test]

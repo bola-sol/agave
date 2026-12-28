@@ -729,7 +729,7 @@ fn host_unit(key: SeriesKey) -> &'static str {
         SeriesKey::Load => "load",
         SeriesKey::Memory | SeriesKey::ValidatorMemory => "gib",
         SeriesKey::NetIn | SeriesKey::NetOut => "mbit_per_s",
-        SeriesKey::UdpDrops => "per_s",
+        SeriesKey::UdpDrops | SeriesKey::Tps | SeriesKey::FailedTps => "per_s",
     }
 }
 
