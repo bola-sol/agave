@@ -192,7 +192,8 @@ on a device is not used where the flag is off, and the card offers to forget it.
   as the request and how it was read and never the readings, which the page
   asks the dashboard for again when it loads.
   The request behind it answers anyone who can reach the page, two days back,
-  with transactions a second among the readings.
+  with transactions a second, how far behind the cluster the node ran and how
+  long blocks took to finalize here among the readings.
 - The machine card shows what is not on chain: the host's memory and the
   validator's share of it, its core count, load, CPU use, governor and swap,
   each disk's device name and fill, the absolute paths of the ledger, accounts

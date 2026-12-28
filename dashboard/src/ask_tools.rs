@@ -730,6 +730,8 @@ fn host_unit(key: SeriesKey) -> &'static str {
         SeriesKey::Memory | SeriesKey::ValidatorMemory => "gib",
         SeriesKey::NetIn | SeriesKey::NetOut => "mbit_per_s",
         SeriesKey::UdpDrops | SeriesKey::Tps | SeriesKey::FailedTps => "per_s",
+        SeriesKey::SlotTime | SeriesKey::FinalityFromLeader => "ms",
+        SeriesKey::BehindCluster => "blocks",
     }
 }
 
@@ -739,6 +741,8 @@ fn host_value(key: SeriesKey, raw: Option<f32>) -> Option<f64> {
         "pct" => round(raw * 100.0, 1),
         "gib" => round(raw / f64::from(1u32 << 30), 2),
         "mbit_per_s" => round(raw * 8.0 / 1e6, 1),
+        "ms" if key == SeriesKey::SlotTime => round(raw / 1e6, 1),
+        "ms" => round(raw / 1e3, 1),
         _ => round(raw, 2),
     })
 }

@@ -7,6 +7,7 @@ use {
         collect::{Collector, CollectorShared, EpochInfo, FAILED_UNREAD, Replies},
         context::{DashboardContext, StartProgress},
         history::{MAX_RANGE_SLOTS, SlotHistory},
+        host_history::HostHistory,
         meters::Meters,
         metrics_tap::MetricsTap,
         proto::Publisher,
@@ -58,6 +59,7 @@ pub struct Fixture {
     pub history: Arc<RwLock<SlotHistory>>,
     pub epochs: Arc<RwLock<Vec<EpochInfo>>>,
     pub failed_total: Arc<AtomicU64>,
+    pub host_history: Arc<RwLock<HostHistory>>,
     /// Held: dropping it deletes the directory the blockstore has open.
     _ledger: TempDir,
 }
@@ -198,6 +200,7 @@ impl Fixture {
             startup,
             metrics_tap: Arc::new(MetricsTap::default()),
             failed_total: self.failed_total.clone(),
+            host_history: self.host_history.clone(),
         };
         Collector::new(self.ctx.clone(), shared, None, None, frozen_banks)
     }
@@ -282,6 +285,7 @@ pub fn fixture() -> Fixture {
         history: Arc::new(RwLock::new(SlotHistory::new(MAX_RANGE_SLOTS))),
         epochs: Arc::new(RwLock::new(Vec::new())),
         failed_total: Arc::new(AtomicU64::new(FAILED_UNREAD)),
+        host_history: Arc::new(RwLock::new(HostHistory::new())),
         _ledger: ledger,
     }
 }

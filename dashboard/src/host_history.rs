@@ -1,6 +1,6 @@
-//! Once-a-second readings of the host and of transactions kept in ten-second bins for two days, so a
-//! page can chart them over hours. Filled as the meters read, and at startup from what the feed's
-//! recording holds.
+//! Once-a-second readings of the host, of transactions and of the node's place in the cluster, kept
+//! in ten-second bins for two days, so a page can chart them over hours. Filled as the meters read,
+//! and at startup from what the feed's recording holds.
 
 use {
     crate::meters::{Host, Network, Tps},
@@ -10,7 +10,7 @@ use {
 
 pub const BIN_MILLIS: u64 = 10_000;
 
-/// Two days of bins, the recording's own reach, in about two and a half megabytes.
+/// Two days of bins, the recording's own reach, in about three megabytes.
 pub const BINS: usize = 17_280;
 
 /// The most points one reply draws per series.
@@ -29,7 +29,7 @@ const MAX_RECORDED_QUIET_MILLIS: u64 = 660_000;
 /// The meters read once a second, so a recorded change came within about that.
 const READING_SECONDS: f64 = 1.0;
 
-const SERIES: usize = 11;
+const SERIES: usize = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +54,12 @@ pub enum SeriesKey {
     Tps,
     /// Failures a second among those that are not votes.
     FailedTps,
+    /// Nanoseconds a slot over the last minute, skipped ones included.
+    SlotTime,
+    /// Microseconds from a leader closing its block to finalizing it here, the last minute's median.
+    FinalityFromLeader,
+    /// Blocks on the cluster's chain yet to be replayed.
+    BehindCluster,
 }
 
 impl SeriesKey {
@@ -72,6 +78,26 @@ pub struct HostReading {
     pub validator_memory: Option<f64>,
     pub disk_used: Option<f64>,
     pub disk_busy: Option<f64>,
+}
+
+/// Published only as they change, so each stands until the next and is read with the host, once a
+/// second.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Levels {
+    pub slot_time_nanos: Option<u64>,
+    pub finality_from_leader_micros: Option<u64>,
+    pub behind_cluster: Option<u64>,
+}
+
+impl Levels {
+    /// Nothing until the node has caught up after a start, which would dwarf every other reading,
+    /// or before the cluster's tip is known to tell.
+    pub fn once_caught_up(self, catching_up: bool) -> Self {
+        if catching_up || self.behind_cluster.is_none() {
+            return Self::default();
+        }
+        self
+    }
 }
 
 fn highest(values: impl Iterator<Item = f64>) -> Option<f64> {
@@ -253,6 +279,7 @@ pub struct HostHistory {
     drops_at: Option<u64>,
     /// No recorded drop line of the segment being read has come yet.
     segment_opens: bool,
+    levels: Levels,
 }
 
 impl Default for HostHistory {
@@ -269,6 +296,7 @@ impl HostHistory {
             drops: HashMap::new(),
             drops_at: None,
             segment_opens: true,
+            levels: Levels::default(),
         }
     }
 
@@ -307,7 +335,23 @@ impl HostHistory {
         }
     }
 
+    /// What the next readings of the host are kept beside.
+    pub fn set_levels(&mut self, levels: Levels) {
+        self.levels = levels;
+    }
+
     pub fn note_host(&mut self, at_ms: u64, reading: &HostReading) {
+        let levels = self.levels;
+        for (key, level) in [
+            (SeriesKey::SlotTime, levels.slot_time_nanos),
+            (
+                SeriesKey::FinalityFromLeader,
+                levels.finality_from_leader_micros,
+            ),
+            (SeriesKey::BehindCluster, levels.behind_cluster),
+        ] {
+            self.add(at_ms, key, level.map(|level| level as f64));
+        }
         self.add(at_ms, SeriesKey::Cpu, reading.cpu);
         self.add(at_ms, SeriesKey::Load, reading.load);
         self.add(at_ms, SeriesKey::Memory, reading.memory);
@@ -1067,6 +1111,57 @@ mod tests {
         assert_eq!(range.series[0].max, [Some(300.0)]);
     }
 
+    fn levels(slot_time: Option<u64>, behind: Option<u64>) -> Levels {
+        Levels {
+            slot_time_nanos: slot_time,
+            finality_from_leader_micros: Some(130_000),
+            behind_cluster: behind,
+        }
+    }
+
+    #[test]
+    fn test_levels_are_kept_beside_each_reading_of_the_host() {
+        let mut history = HostHistory::new();
+        history.set_levels(levels(Some(200), Some(1)));
+        for second in 0..3 {
+            level(&mut history, T.saturating_add(second * 1000), 0.5);
+        }
+        history.set_levels(levels(Some(400), Some(5)));
+        level(&mut history, T.saturating_add(3000), 0.5);
+        let keys = [
+            SeriesKey::SlotTime,
+            SeriesKey::FinalityFromLeader,
+            SeriesKey::BehindCluster,
+        ];
+        let range = history.range(&keys, T, T.saturating_add(BIN_MILLIS), 1);
+        let mean: Vec<_> = range.series.iter().map(|series| series.mean[0]).collect();
+        let max: Vec<_> = range.series.iter().map(|series| series.max[0]).collect();
+        assert_eq!(mean, [Some(250.0), Some(130_000.0), Some(2.0)]);
+        assert_eq!(max, [Some(400.0), Some(130_000.0), Some(5.0)]);
+    }
+
+    #[test]
+    fn test_a_level_without_a_reading_is_left_out() {
+        let mut history = HostHistory::new();
+        history.set_levels(levels(None, Some(0)));
+        level(&mut history, T, 0.5);
+        let keys = [SeriesKey::SlotTime, SeriesKey::BehindCluster];
+        let range = history.range(&keys, T, T.saturating_add(BIN_MILLIS), 1);
+        assert_eq!(range.series[0].mean, [None]);
+        assert_eq!(range.series[1].mean, [Some(0.0)]);
+    }
+
+    #[test]
+    fn test_no_level_stands_while_catching_up_or_before_the_tip_is_known() {
+        let known = levels(Some(200), Some(1));
+        assert_eq!(known.once_caught_up(false), known);
+        assert_eq!(known.once_caught_up(true), Levels::default());
+        assert_eq!(
+            levels(Some(200), None).once_caught_up(false),
+            Levels::default()
+        );
+    }
+
     fn recorded_drops(history: &HostHistory, from: u64, bins: u64) -> Vec<Option<f32>> {
         history
             .range(
@@ -1198,19 +1293,20 @@ mod tests {
     #[test]
     fn test_series_keys_are_named_in_snake_case_on_the_wire() {
         let keys: Vec<SeriesKey> =
-            serde_json::from_str(r#"["cpu","validator_memory","net_in","udp_drops","failed_tps"]"#)
+            serde_json::from_str(r#"["cpu","udp_drops","failed_tps","slot_time","finality_from_leader","behind_cluster"]"#)
                 .unwrap();
         assert_eq!(
             keys,
             [
                 SeriesKey::Cpu,
-                SeriesKey::ValidatorMemory,
-                SeriesKey::NetIn,
                 SeriesKey::UdpDrops,
-                SeriesKey::FailedTps
+                SeriesKey::FailedTps,
+                SeriesKey::SlotTime,
+                SeriesKey::FinalityFromLeader,
+                SeriesKey::BehindCluster
             ]
         );
         assert!(serde_json::from_str::<Vec<SeriesKey>>(r#"["swap"]"#).is_err());
-        assert_eq!(SeriesKey::FailedTps as usize, SERIES.saturating_sub(1));
+        assert_eq!(SeriesKey::BehindCluster as usize, SERIES.saturating_sub(1));
     }
 }

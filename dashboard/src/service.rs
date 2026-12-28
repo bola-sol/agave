@@ -429,6 +429,7 @@ impl DashboardService {
             let tips = self.tip_payment_program_id.as_ref().map(TipMeter::new);
             let commission_bps = self.commission_bps;
             let refill = self.refill.take();
+            let host_history = self.host_history.clone();
             thread::Builder::new()
                 .name("solDashColl".to_string())
                 .spawn(move || {
@@ -442,6 +443,7 @@ impl DashboardService {
                         startup,
                         metrics_tap,
                         failed_total,
+                        host_history,
                     };
                     let mut collector = Collector::with_source(src, shared, tips, commission_bps);
                     if let Some(refill) = refill {
