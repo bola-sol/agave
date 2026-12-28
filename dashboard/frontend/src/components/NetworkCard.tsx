@@ -15,6 +15,7 @@ import { dropsLabel, layerShares } from "../turbine";
 import type { EgressSplit, NetInterface, NetworkSample, Turbine, XdpConfig } from "../types";
 import { useChartEdge, windowed } from "../useNow";
 import { useStore } from "../useStore";
+import { ExpandButton } from "./ExpandPanel";
 import { Card, chartY, Explain } from "./primitives";
 
 const WIDTH = 300;
@@ -27,7 +28,7 @@ function steady(rate: number): Direction {
   return { current: rate, average: rate, delta: 0, trend: "flat" };
 }
 
-export function NetworkCard(): ReactElement | null {
+export function NetworkCard({ onExpand }: { onExpand: () => void }): ReactElement | null {
   const store = useStore();
   const rates = store.get("summary", "network");
   // Null where the validator was given no XDP config, since the point is only submitted where it
@@ -49,7 +50,12 @@ export function NetworkCard(): ReactElement | null {
   return (
     <Card
       title="Host network"
-      aside={`last ${NETWORK_WINDOW_SECONDS}s`}
+      aside={
+        <>
+          last {NETWORK_WINDOW_SECONDS}s
+          <ExpandButton title="Host network" onExpand={onExpand} />
+        </>
+      }
       className="network-body"
     >
       <Row

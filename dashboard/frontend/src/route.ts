@@ -11,6 +11,7 @@ import {
   readConditionParams,
   type Condition,
 } from "./scheduleConditions";
+import { EXPANDABLE, type Expandable } from "./expand";
 import { readOnly, type Only } from "./scheduleFilters";
 
 export type Page = "overview" | "slots" | "schedule" | "gossip" | "cluster";
@@ -33,6 +34,8 @@ export interface Route {
   where: readonly Condition[];
   /** The slot page's conditions. */
   blocks: readonly BlockCondition[];
+  /** The Overview panel shown expanded. */
+  expand: Expandable | null;
 }
 
 export const HOME: Route = {
@@ -46,6 +49,7 @@ export const HOME: Route = {
   until: "",
   where: [],
   blocks: [],
+  expand: null,
 };
 
 /** An address's query as keys and undecoded values, a bare key holding "". */
@@ -81,6 +85,7 @@ export function readRoute(address: string): Route {
     until: searched ? text("until") : "",
     where: page === "schedule" ? [...decodeConditions(text("where")), ...readConditionParams(params)] : [],
     blocks: page === "slots" ? readBlockParams(params) : [],
+    expand: page === "overview" ? (EXPANDABLE.find((panel) => panel === text("expand")) ?? null) : null,
   };
 }
 
@@ -92,7 +97,7 @@ export function addressOfHash(hash: string): string {
 export function routeAddress(route: Route): string {
   switch (route.page) {
     case "overview":
-      return "/";
+      return withSearch("/", { expand: route.expand ?? "" });
     case "slots":
       return withSearch(
         route.slot === null ? "/slots" : `/slots/${route.slot}`,

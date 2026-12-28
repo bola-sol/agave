@@ -2,9 +2,10 @@ import type { ReactElement } from "react";
 import { count, decimal, micros, percent } from "../format";
 import { cpuRows, parts, serialRows, verifyRows, type ReplayPart, type ReplayRow } from "../replay";
 import { useStore } from "../useStore";
+import { ExpandButton } from "./ExpandPanel";
 import { Explain, Fold, type FoldRule } from "./primitives";
 
-export function ReplayCard(): ReactElement | null {
+export function ReplayCard({ onExpand }: { onExpand: () => void }): ReactElement | null {
   const store = useStore();
   const replay = store.get("summary", "replay");
   const slotNanos = store.get("summary", "observed_slot_duration_nanos");
@@ -41,7 +42,13 @@ export function ReplayCard(): ReactElement | null {
   );
 
   return (
-    <Fold id="replay" title="Replay" summary={summary} rule={rule}>
+    <Fold
+      id="replay"
+      title="Replay"
+      summary={summary}
+      rule={rule}
+      action={<ExpandButton title="Replay" onExpand={onExpand} />}
+    >
       <div className="replay-body">
       <div className="replay-figures">
         <Figure

@@ -12752,3 +12752,454 @@ body {
     animation: none;
   }
 }
+
+/* ---- a chart over a window: its rules, line, shade and crosshair ---- */
+
+.chart-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-base {
+  stroke: var(--text-faint);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-line {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-area {
+  fill: color-mix(in srgb, var(--flow) 22%, var(--panel));
+}
+
+.chart-cross {
+  stroke: var(--text-dim);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+/* ---- a panel expanded: its figures over time, one chart each on a shared axis ---- */
+
+.expand-button {
+  display: inline-flex;
+  align-self: center;
+  margin: -4px -2px -4px 10px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-dim);
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.expand-button:hover {
+  color: var(--text);
+  background: var(--panel-raised);
+}
+
+.expand-button:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.fold-head > .expand-button {
+  margin-left: auto;
+}
+
+.fold-head > .expand-button + .fold-toggle {
+  margin-left: 0;
+}
+
+/* Held to the top, so it grows downward as the charts come in. */
+.expand {
+  container: expand / inline-size;
+  width: min(1240px, 100vw - 48px);
+  max-width: none;
+  max-height: calc(100dvh - 48px);
+  margin: 24px auto auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  color: var(--text);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+
+.expand::backdrop {
+  background: rgb(0 0 0 / 60%);
+}
+
+.expand-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 0 16px 16px;
+}
+
+/* Stays in reach over a long view, with its close button. */
+.expand-head {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  padding: 14px 0 8px;
+  background: var(--panel);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 12px;
+}
+
+.expand-waiting,
+.expand-note {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.expand-waiting {
+  min-height: 420px;
+}
+
+/* One line, or four on a narrow popup, held so the charts stay put as a moment is picked. */
+.expand-moment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+  min-height: 20px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.expand-moment.is-hint {
+  color: var(--text-dim);
+}
+
+.expand-moment b {
+  font-weight: 500;
+}
+
+.expand-moment-slot {
+  min-width: 0;
+  color: var(--text-dim);
+}
+
+.expand-moment-slot b {
+  color: var(--text);
+}
+
+.expand-moment-go {
+  display: flex;
+  gap: 14px;
+}
+
+.expand-moment-go > *,
+.expand-sub button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.expand-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Another window is on its way; what is drawn is the last one. */
+.expand-tracks.is-moving {
+  opacity: 0.45;
+}
+
+.expand-track {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 4px 16px;
+}
+
+.expand-track.is-good {
+  --tone: var(--good);
+}
+
+.expand-track.is-sky {
+  --tone: var(--sky);
+}
+
+.expand-track.is-apricot {
+  --tone: var(--apricot);
+}
+
+.expand-track.is-lavender {
+  --tone: var(--lavender);
+}
+
+.expand-track.is-rose {
+  --tone: var(--part-4);
+}
+
+.expand-track .chart-line {
+  stroke: var(--tone);
+  stroke-width: 1.75;
+}
+
+.expand-track .chart-area {
+  fill: color-mix(in srgb, var(--tone) 28%, var(--panel));
+}
+
+.expand-label .expand-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 2px;
+  background: var(--tone);
+}
+
+.expand-figures {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.expand-label {
+  font-size: 13px;
+}
+
+.expand-label i,
+.expand-value i {
+  font-style: normal;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.expand-value {
+  font-size: 20px;
+  line-height: 28px;
+}
+
+.expand-value i {
+  margin-left: 6px;
+}
+
+.expand-sub {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.expand-empty {
+  margin: 0;
+  padding-left: 44px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.expand-plot {
+  position: relative;
+  padding-left: 44px;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.expand-plot:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.expand-plot svg {
+  display: block;
+  width: 100%;
+  height: 80px;
+  overflow: visible;
+}
+
+.expand-tick {
+  position: absolute;
+  left: 0;
+  width: 38px;
+  text-align: right;
+  font-size: 11px;
+  line-height: 12px;
+  color: var(--text-dim);
+}
+
+.expand-tick.is-top {
+  top: 0;
+}
+
+.expand-tick.is-base {
+  bottom: 0;
+}
+
+.expand-cut {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  padding: 0 3px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-dim);
+  background: var(--panel);
+  pointer-events: none;
+}
+
+.expand-x {
+  display: flex;
+  justify-content: space-between;
+  margin: -8px 0 0 270px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.expand-slowest h3 {
+  margin: 4px 0 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.expand-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1.6fr) 80px repeat(4, minmax(0, 1fr));
+  gap: 0 12px;
+  width: 100%;
+  padding: 5px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.expand-row.is-head {
+  border-top: 0;
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.expand-row > :nth-child(n + 4) {
+  text-align: right;
+}
+
+button.expand-row:hover {
+  background: var(--panel-raised);
+}
+
+.expand-leader {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.expand .writer-key-full {
+  display: none;
+}
+
+.expand .writer-key-short {
+  display: inline;
+}
+
+.expand-leader b,
+.expand-moment-slot b {
+  font-weight: 400;
+}
+
+@container expand (max-width: 760px) {
+  /* Time, slot, leader and links, a line each. */
+  .expand-moment {
+    min-height: 86px;
+    align-content: flex-start;
+  }
+
+  .expand-moment > * {
+    flex: 0 0 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .expand-cross-gap {
+    display: none;
+  }
+
+  .expand-track {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .expand-figures {
+    flex-flow: row wrap;
+    align-items: baseline;
+    gap: 0 12px;
+  }
+
+  .expand-label,
+  .expand-sub {
+    flex: 1 0 100%;
+  }
+
+  .expand-value {
+    font-size: 17px;
+    line-height: 22px;
+  }
+
+  .expand-x {
+    margin-left: 44px;
+  }
+
+  .expand-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px 10px;
+    padding: 7px 0;
+  }
+
+  .expand-row.is-head {
+    display: none;
+  }
+
+  .expand-row > .expand-leader {
+    grid-column: 2 / 4;
+  }
+
+  .expand-row > :nth-child(3) {
+    text-align: right;
+  }
+
+  .expand-row > :nth-child(n + 4) {
+    text-align: left;
+  }
+
+  .expand-row > [data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+}
+
+@media (max-width: 700px) {
+  .expand {
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+}

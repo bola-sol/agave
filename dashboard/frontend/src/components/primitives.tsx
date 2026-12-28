@@ -272,6 +272,7 @@ export function Fold({
   remember = true,
   className,
   rule,
+  action,
 }: {
   id: string;
   title: string;
@@ -280,6 +281,8 @@ export function Fold({
   remember?: boolean;
   className?: string;
   rule?: FoldRule | null;
+  /** A control of its own beside the toggle. */
+  action?: ReactNode;
 }): ReactElement {
   const shared = useFoldOpen(id);
   const [own, setOwn] = useState(false);
@@ -297,6 +300,7 @@ export function Fold({
       <div className="fold-head" onClick={toggle}>
         <h2 className="fold-title">{title}</h2>
         <span className="fold-sum">{summary}</span>
+        {action}
         <button
           type="button"
           className="fold-toggle"

@@ -217,6 +217,14 @@ async function flush(): Promise<void> {
 }
 
 describe("recorded on the validator", () => {
+  /** Live for thirty seconds, with a minute recorded from well before. */
+  const recorded = (): Rewind => {
+    const blocks = [slotsBlock(500_000, 1_000, 30), slotsBlock(530_000, 1_030, 30)];
+    const rewind = new Rewind(undefined, recording([{ start: 500_000, blocks }]));
+    feed(rewind, 30);
+    return rewind;
+  };
+
   it("seeks older than the page's own ring, fetches on settle, then shows it", async () => {
     const requests = recording([{ start: 500_000, blocks: [slotsBlock(500_000, 1_000, 30), slotsBlock(530_000, 1_030, 30)] }]);
     const rewind = new Rewind(undefined, requests);
@@ -235,6 +243,31 @@ describe("recorded on the validator", () => {
     expect(requests.reads).toEqual(["500000:0", "500000:1"]);
     expect(newest(rewind, false)).toBe(1_040);
     expect(rewind.slotArrival(1_040)).toBe(540_000);
+  });
+
+  it("goes to a recorded moment from live, listing the recording first", async () => {
+    const rewind = recorded();
+    void rewind.goTo(540_000);
+    await flush();
+    expect(rewind.getState().live).toBe(false);
+    expect(rewind.at()).toBe(540_000);
+    expect(newest(rewind, false)).toBe(1_040);
+  });
+
+  it("stays live when the viewer goes back before the recording is listed", async () => {
+    const rewind = recorded();
+    void rewind.goTo(540_000);
+    rewind.goLive();
+    await flush();
+    expect(rewind.getState().live).toBe(true);
+  });
+
+  it("goes to the later of two moments asked for together", async () => {
+    const rewind = recorded();
+    void rewind.goTo(540_000);
+    void rewind.goTo(545_000);
+    await flush();
+    expect(rewind.at()).toBe(545_000);
   });
 
   it("leaves the view where it moved when a fetch for an earlier place finishes", async () => {

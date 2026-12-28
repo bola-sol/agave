@@ -13,6 +13,7 @@ import type {
   Envelope,
   FiguresPage,
   GossipPeers,
+  HostRange,
   LeaderFigures,
   LeaderPath,
   LeaderRow,
@@ -24,6 +25,7 @@ import type {
   FutureReply,
   ScheduleSummary,
   Published,
+  SlotChart,
   SlotCost,
   SlotEntry,
   SlotWaterfall,
@@ -49,6 +51,14 @@ export interface ScanParams {
 /** Each request the server answers, as `topic.key`, with its parameters and reply. */
 export interface Requests {
   "slot.range": { params: { first_slot: number; count: number }; reply: SlotRange };
+  "slot.chart": {
+    params: { series: readonly string[]; before: number; from: number; to: number; points: number; top: number };
+    reply: SlotChart | null;
+  };
+  "host.range": {
+    params: { series: readonly string[]; from: number; to: number; points: number };
+    reply: HostRange | null;
+  };
   "slot.search": {
     params: ScanParams & { forward: boolean; until_millis: number | null };
     reply: { turns: SlotRange[]; next: number | null; slow: SlowCutOffs | null };

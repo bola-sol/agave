@@ -29,6 +29,14 @@ describe("readRoute", () => {
     expect(readRoute("/schedule/5539826").slot).toBeNull();
   });
 
+  it("reads the panel shown expanded, on the Overview alone", () => {
+    expect(readRoute("/?expand=replay")).toEqual({ ...HOME, expand: "replay" });
+    expect(routeAddress({ ...HOME, expand: "network" })).toBe("/?expand=network");
+    expect(readRoute("/?expand=caches").expand).toBeNull();
+    expect(readRoute("/gossip?expand=replay").expand).toBeNull();
+    expect(routeAddress(HOME)).toBe("/");
+  });
+
   it("reads the schedule's filter", () => {
     expect(readRoute("/schedule?q=Mithril+Alpenglow&ours=")).toEqual({
       page: "schedule",
@@ -41,6 +49,7 @@ describe("readRoute", () => {
       until: "",
       where: [],
       blocks: [],
+      expand: null,
     });
     expect(readRoute("/schedule?from=08%3A00&only=slow,left_out")).toEqual({
       ...HOME,

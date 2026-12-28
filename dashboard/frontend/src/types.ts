@@ -1513,3 +1513,42 @@ export interface Published {
   epoch: { new: EpochInfo };
   peers: { all: Peer[] };
 }
+
+/** What `host.range` answers. */
+export interface HostRange {
+  from: number;
+  to: number;
+  step_ms: number;
+  /** When the readings held begin, or null with none held. */
+  held_from: number | null;
+  series: { key: string; mean: (number | null)[]; max: (number | null)[] }[];
+}
+
+/** What `slot.chart` answers. */
+export interface SlotChart {
+  from: number;
+  to: number;
+  step_ms: number;
+  /** The oldest block met with any of the figures, which can lie before the window. */
+  held_from: number | null;
+  /** The first slot begun in each step. */
+  first_slot: (number | null)[];
+  series: {
+    key: string;
+    mean: (number | null)[];
+    max: (number | null)[];
+    max_slot: (number | null)[];
+    /** Over the window's blocks, not over its steps. */
+    average: number | null;
+    peak: { value: number; slot: number; at: number } | null;
+  }[];
+  /** Highest first by the first series asked for. */
+  top: TopBlock[];
+}
+
+export interface TopBlock {
+  slot: number;
+  at: number;
+  /** In the order the series were asked for. */
+  values: (number | null)[];
+}
