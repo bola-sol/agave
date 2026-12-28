@@ -171,7 +171,7 @@ fifteen minutes by fetching the blocks it needs, and restarts show as gaps.
 At startup the validator reads the recording back for our blocks, turns,
 waterfalls, costs and fee tables, so the Slots page keeps them across a restart,
 for every slot's row in the slot history, which the Schedule, its searches and
-Replay's charts over time read, and for the once-a-second readings `host.range`
+the charts over time read, and for the once-a-second readings `host.range`
 answers from; without the flag those begin again at each start. The notarized
 stake and the finalization path come from block footers and are not recorded, so
 the Cluster page's Notarized Stake and Fast Finalization still begin at the

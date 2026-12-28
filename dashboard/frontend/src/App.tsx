@@ -110,7 +110,7 @@ function Overview({
       <div className="grid is-three">
         <EpochCard missesOpen={missesOpen} onToggleMisses={() => setMissesOpen((was) => !was)} />
         <ClusterCard />
-        <TransactionsCard />
+        <TransactionsCard onExpand={() => onExpand("transactions")} />
       </div>
       {missesOpen && <MissesPanel onClose={() => setMissesOpen(false)} />}
       <GossipStakeCard />
