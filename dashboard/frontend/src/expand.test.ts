@@ -100,16 +100,21 @@ describe("hostTrack", () => {
 
 describe("reach", () => {
   it("keeps the highest reading on the chart where it leaves the line room", () => {
-    expect(reach(track([10, 12], [20, 30]))).toEqual({ top: 30, cut: false });
+    expect(reach(track([10, 12], [20, 30]))).toEqual({ top: 50, cut: false });
   });
 
   it("cuts a lone reading that would flatten the line", () => {
     const mean = Array<number>(20).fill(10);
-    expect(reach(track(mean, [...Array<number>(19).fill(15), 900]))).toEqual({ top: 40, cut: true });
+    expect(reach(track(mean, [...Array<number>(19).fill(15), 900]))).toEqual({ top: 50, cut: true });
   });
 
   it("does not cut where nearly every step reads zero", () => {
-    expect(reach(track([0, 0], [0, 0]))).toEqual({ top: 0, cut: false });
+    expect(reach(track([0, 0], [0, 0]))).toEqual({ top: 1, cut: false });
+  });
+
+  it("does not cut a reading the rounded axis reaches", () => {
+    const mean = [...Array<number>(19).fill(5), 23.7];
+    expect(reach(track(mean, [...Array<number>(19).fill(6), 99.2]))).toEqual({ top: 100, cut: false });
   });
 });
 

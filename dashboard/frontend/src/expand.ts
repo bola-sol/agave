@@ -1,5 +1,6 @@
 /** The expanded view of a panel: its figures over a window, a chart each on one time axis. */
 
+import { ceiling } from "./chart";
 import type { HostRange, SlotChart } from "./types";
 
 export type Expandable = "replay" | "network";
@@ -138,13 +139,14 @@ export function hostTrack(range: HostRange, figure: Figure): Track | null {
 const MEAN_REACH = 4;
 const HIGH_REACH = 2;
 
-/** The axis top before rounding: the highest reading, unless that would flatten the line. */
+/** The axis top, a round figure at or above the highest reading unless that would flatten the line. */
 export function reach(track: Track): { top: number; cut: boolean } {
   const mean = Math.max(...track.mean.map((value) => value ?? 0));
   const highs = track.high.filter((value) => value !== null).sort((a, b) => a - b);
   const usual = highs[Math.floor(highs.length * 0.9)] ?? 0;
   const limit = Math.max(mean * MEAN_REACH, usual * HIGH_REACH);
-  return limit > 0 && track.peak.value > limit ? { top: limit, cut: true } : { top: track.peak.value, cut: false };
+  const top = ceiling(limit > 0 ? Math.min(limit, track.peak.value) : track.peak.value);
+  return { top, cut: track.peak.value > top };
 }
 
 /** The step holding `time`, or null where the steps do not cover it. */

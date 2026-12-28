@@ -10,7 +10,7 @@ import {
   type PointerEvent,
   type ReactElement,
 } from "react";
-import { ceiling, figure as amount, paths } from "../chart";
+import { figure as amount, paths } from "../chart";
 import { PANELS, reach, stepAt, type ChartWindow, type Expandable, type Figure, type Track } from "../expand";
 import { clockTime, count, dayText } from "../format";
 import { openAddress, plainClick, slotAddress } from "../route";
@@ -94,8 +94,12 @@ export const ExpandPanel = memo(function ExpandPanel({
     };
   }, [onClose]);
 
-  // Listed while live too, so a moment knows whether the page can go back to it.
-  useEffect(() => void rewind.archive.refresh(), [rewind]);
+  // Listed while live too, so a moment knows whether the page can go back to it. A page opened at
+  // this address has no connection to ask on before the first answer.
+  const answered = drawn !== null;
+  useEffect(() => {
+    if (answered) void rewind.archive.refresh();
+  }, [rewind, answered]);
 
   const choose = (next: ChartWindow): void => {
     setChosen(next);
@@ -327,8 +331,7 @@ const TrackRow = memo(function TrackRow({
   const high = index === null ? null : track.high[index];
   const latest = latestOf(track.mean);
   const drawn = useMemo(() => {
-    const { top: limit, cut } = reach(track);
-    const top = ceiling(limit);
+    const { top, cut } = reach(track);
     const clipped = track.high.map((value) => (value === null ? null : Math.min(value, top)));
     return {
       top,
