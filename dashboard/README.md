@@ -87,7 +87,7 @@ the domain in the site block is the name to allow, and nothing else is needed.
   model and the kernel version where XDP is on, the validator's thread names
   and the cores each is pinned to, and when a snapshot is being written.
 - `host.range` answers anyone who can reach the page with up to two days of those
-  readings, network traffic and socket drops.
+  readings, network traffic, socket drops and transactions a second.
 - It lists by name every network interface but loopback that is up, routed or
   carrying traffic, with its kind, state, MTU, route count, traffic, the bond
   or bridge it belongs to and, for a tunnel, the interface carrying it. A VPN
@@ -171,7 +171,7 @@ fifteen minutes by fetching the blocks it needs, and restarts show as gaps.
 At startup the validator reads the recording back for our blocks, turns,
 waterfalls, costs and fee tables, so the Slots page keeps them across a restart,
 for every slot's row in the slot history, which the Schedule, its searches and
-Replay's charts over time read, and for the host's readings, which `host.range`
+Replay's charts over time read, and for the once-a-second readings `host.range`
 answers from; without the flag those begin again at each start. The notarized
 stake and the finalization path come from block footers and are not recorded, so
 the Cluster page's Notarized Stake and Fast Finalization still begin at the
@@ -230,7 +230,7 @@ for what this node's own certificates left out per validator, both rebuilt
 every five seconds while either is asked for and once a minute otherwise,
 `epoch.query` for a held epoch's schedule, `slot.range` for a run of slots
 out of the packed history, which holds an epoch, `host.range` for up to three
-of the host's readings over a window, out of two days kept in ten-second
+of the once-a-second readings over a window, out of two days kept in ten-second
 bins, `slot.chart` for up to five of the packed history's figures over a window,
 a mean, a highest block and its slot per step, with the blocks highest by the
 first of them, `slot.search` for a page of

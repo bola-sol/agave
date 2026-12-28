@@ -1016,12 +1016,13 @@ impl Meters {
         self.host_history = history;
     }
 
-    /// What this tick read of the host goes into the history, each part only if it was read.
+    /// What this tick read goes into the history, each part only if it was read.
     fn note_host_history(&mut self) {
+        let tps = self.throughput.read.take();
         let network = self.network.read.take();
         let host = self.host.read.take();
         let drops = self.sockets.drop_totals.take();
-        if network.is_none() && host.is_none() && drops.is_none() {
+        if tps.is_none() && network.is_none() && host.is_none() && drops.is_none() {
             return;
         }
         let Some(at_ms) = system_time_nanos(SystemTime::now()).checked_div(1_000_000) else {
@@ -1030,6 +1031,9 @@ impl Meters {
         let Ok(mut history) = self.host_history.write() else {
             return;
         };
+        if let Some(tps) = tps {
+            history.note_tps(at_ms, &tps);
+        }
         if let Some(network) = network {
             history.note_network(at_ms, &network);
         }
@@ -1120,6 +1124,8 @@ impl Meters {
 }
 
 struct Throughput {
+    /// The rates of the latest tick, until the history takes them.
+    read: Option<Tps>,
     last_counters: Option<TxnCounters>,
     failed_total: Arc<AtomicU64>,
     history: Vec<TpsSample>,
@@ -1128,6 +1134,7 @@ struct Throughput {
 impl Throughput {
     fn new(failed_total: Arc<AtomicU64>) -> Self {
         Self {
+            read: None,
             last_counters: None,
             failed_total,
             history: Vec::with_capacity(CHART_HISTORY),
@@ -1182,6 +1189,7 @@ impl Throughput {
             tps,
         };
         publisher.publish_ephemeral(TOPIC_SUMMARY, "tps_sample", &sample);
+        self.read = Some(sample.tps.clone());
 
         push_history(
             &mut self.history,
@@ -3397,6 +3405,39 @@ mod tests {
         meters.tick();
         let tps = last_tps(&harness).unwrap();
         assert_eq!(tps["non_vote_failed"].as_f64(), Some(0.0), "{tps}");
+    }
+
+    #[test]
+    fn test_a_rate_goes_into_the_history_and_a_skipped_sample_does_not() {
+        let harness = fixture();
+        let mut meters = harness.meters();
+        let history = Arc::new(RwLock::new(HostHistory::new()));
+        meters.keep_host_history(history.clone());
+        let held = || {
+            let now = system_time_nanos(SystemTime::now()) / 1_000_000;
+            let from = now.saturating_sub(60_000);
+            let keys = [SeriesKey::Tps, SeriesKey::FailedTps];
+            let range = history
+                .read()
+                .unwrap()
+                .range(&keys, from, now.saturating_add(10_000), 1);
+            [range.series[0].max[0], range.series[1].max[0]]
+        };
+
+        harness.failed_total.store(0, Ordering::Relaxed);
+        meters.tick();
+        harness.advance_to(30);
+        meters.tick();
+        assert_eq!(held(), [None, None], "a replayed burst was kept");
+
+        sleep(Duration::from_millis(250));
+        harness.advance_to(31);
+        meters.tick();
+        let sent = last_tps(&harness).unwrap();
+        assert_eq!(
+            held(),
+            ["total", "non_vote_failed"].map(|key| sent[key].as_f64().map(|rate| rate as f32))
+        );
     }
 
     #[test]
