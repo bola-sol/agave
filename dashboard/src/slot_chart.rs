@@ -3,10 +3,12 @@
 
 use {
     crate::{
+        collect::EpochInfo,
         history::{
             HAS_BLOCK, HAS_CLOCK, HAS_REPLAY, HAS_SHREDS, HAS_TIPS, MAX_RANGE_SLOTS, PackedSlot,
             SlotHistory,
         },
+        leader_activity::{Evidence, Leaders, Turn, active},
         slots::SlotLevel,
     },
     serde::{Deserialize, Serialize},
@@ -21,8 +23,17 @@ pub const MAX_POINTS: usize = 240;
 /// The most series one request reads.
 pub const MAX_SERIES: usize = 5;
 
-/// The most blocks one reply ranks, or skipped turns it lists.
+/// The most blocks one reply ranks.
 pub const MAX_TOP: usize = 10;
+
+/// The most of our own skipped turns one reply lists.
+const MAX_OWN: usize = 10;
+
+/// The most leaders one reply ranks by their skips.
+const MAX_LEADERS: usize = 5;
+
+/// What the share of slots skipped is counted in, which `Peak` needs whole.
+const PARTS: u64 = 1_000_000;
 
 const TURN_SLOTS: usize = NUM_CONSECUTIVE_LEADER_SLOTS.get();
 const SLOTS_PER_TURN: u64 = TURN_SLOTS as u64;
@@ -46,7 +57,7 @@ pub enum SeriesKey {
     Fees,
     /// Lamports before any cut; none where the node cannot tell a tip.
     Tips,
-    /// Slots skipped, counted per step where the others are averaged per block.
+    /// Slots skipped by leaders that were active, in parts per million of all those decided.
     Skipped,
 }
 
@@ -80,9 +91,12 @@ pub struct ChartParams {
     pub from: u64,
     pub to: u64,
     pub points: usize,
-    /// How many blocks to rank by the first series asked for, and skipped turns to list.
+    /// How many blocks to rank by the first series asked for.
     #[serde(default)]
     pub top: usize,
+    /// The validator whose own skips to list.
+    #[serde(default)]
+    pub identity: Option<String>,
 }
 
 impl ChartParams {
@@ -106,14 +120,14 @@ pub struct Peak {
 }
 
 /// One series of a reply, a point per step, `None` where no block has the figure. For `Skipped` the
-/// mean is the step's count, there is no highest, and its slot is the first skipped.
+/// mean is the step's share, there is no highest, and its slot is the first skipped.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SeriesChart {
     pub key: SeriesKey,
     pub mean: Vec<Option<f32>>,
     pub max: Vec<Option<u64>>,
     pub max_slot: Vec<Option<Slot>>,
-    /// Over the window's blocks, not over its steps, but for `Skipped`.
+    /// Over the window's blocks, not over its steps.
     pub average: Option<f64>,
     pub peak: Option<Peak>,
 }
@@ -126,7 +140,7 @@ pub struct TopBlock {
     pub values: Vec<Option<u64>>,
 }
 
-/// A leader's turn with slots the cluster skipped.
+/// A turn of ours with slots the cluster skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SkippedTurn {
     /// The first of them.
@@ -153,8 +167,46 @@ pub struct SlotChart {
     pub series: Vec<SeriesChart>,
     /// Highest first by the first series.
     pub top: Vec<TopBlock>,
-    /// Newest first; empty unless `Skipped` is asked for.
-    pub skipped_turns: Vec<SkippedTurn>,
+    /// `None` unless `Skipped` is asked for.
+    pub skips: Option<SkipReport>,
+}
+
+/// Who skipped the window's slots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkipReport {
+    /// The slots skipped by a known leader since catching up, active or down.
+    pub slots: usize,
+    pub own: OwnTurns,
+    /// Most slots first, by the turns they were active in.
+    pub leaders: Vec<SkippingLeader>,
+    pub down: DownLeaders,
+}
+
+/// Our turns in the window, those from catching up among them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnTurns {
+    pub turns: usize,
+    pub skipped: usize,
+    /// The steps holding a skip of ours, oldest first.
+    pub steps: Vec<usize>,
+    /// Newest first.
+    pub listed: Vec<SkippedTurn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkippingLeader {
+    pub identity: String,
+    pub skipped: usize,
+    pub turns: usize,
+    pub slots: usize,
+}
+
+/// The turns whose leaders were down.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DownLeaders {
+    pub leaders: usize,
+    pub turns: usize,
+    pub slots: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -164,13 +216,37 @@ struct Step {
     max: Option<(u64, Slot)>,
 }
 
-/// One step's skipped slots, once a block or a skip of it has been read.
-#[derive(Debug, Clone, Copy)]
+/// The decided slots of a step whose leader is known.
+#[derive(Debug, Clone, Copy, Default)]
 struct SkipStep {
-    count: u32,
-    /// The first skipped, or the newest block where none is.
+    decided: u32,
+    /// The newest of them.
+    newest: Option<(Slot, u64)>,
+}
+
+/// A turn read, from every slot of it the history holds.
+#[derive(Debug, Clone, Copy)]
+struct TurnRead {
+    start: Slot,
+    leader: usize,
+    made_block: bool,
+    /// Slots skipped since catching up, in the window or not.
+    skipped: usize,
+    /// Whether a slot of it falls in the window, and whether one does since catching up.
+    met: bool,
+    counted: bool,
+    /// Whether a slot of it was skipped in the window, catching up or not.
+    skipped_here: bool,
+}
+
+/// A skipped slot of the window.
+#[derive(Debug, Clone, Copy)]
+struct Skip {
     slot: Slot,
     at: u64,
+    step: usize,
+    /// Its place in `turns`.
+    turn: usize,
 }
 
 /// When a block began to arrive, and its last shred where that was timed live.
@@ -180,27 +256,54 @@ struct Arrival {
     live: bool,
 }
 
-/// Counts the slots the cluster skipped. Few have a clock of their own, so each is placed by the
-/// block after it, which puts a run of them in one step.
-struct Skips {
-    top_len: usize,
-    steps: Vec<Option<SkipStep>>,
-    turns: Vec<SkippedTurn>,
+/// Counts the slots the cluster skipped, by leader. Few have a clock of their own, so each is
+/// placed by the block after it, which puts a run of them in one step.
+struct Skips<'a> {
+    leaders: Leaders<'a>,
+    steps: Vec<SkipStep>,
+    /// Newest first, without those whose leader is not known.
+    turns: Vec<TurnRead>,
+    /// Newest first.
+    skips: Vec<Skip>,
+    own: Vec<SkippedTurn>,
+    /// The steps of our own skips.
+    own_steps: Vec<usize>,
     /// The next block above the slot being read; `None` past a slot not held.
     after: Option<Arrival>,
-    /// Where in `turns` the run being read begins.
+    /// Where in `own` the run being read begins.
     run: Option<usize>,
 }
 
-impl Skips {
-    fn new(steps: usize, top_len: usize) -> Self {
+impl<'a> Skips<'a> {
+    fn new(leaders: Leaders<'a>, steps: usize) -> Self {
         Self {
-            top_len,
-            steps: vec![None; steps],
+            leaders,
+            steps: vec![SkipStep::default(); steps],
             turns: Vec::new(),
+            skips: Vec::new(),
+            own: Vec::new(),
+            own_steps: Vec::new(),
             after: None,
             run: None,
         }
+    }
+
+    /// The place in `turns` of the turn `slot` is in, begun if it is the first of it read.
+    fn turn_of(&mut self, slot: Slot) -> Option<usize> {
+        let start = turn_start(slot);
+        if self.turns.last().is_none_or(|turn| turn.start != start) {
+            let leader = self.leaders.at(start)?;
+            self.turns.push(TurnRead {
+                start,
+                leader,
+                made_block: false,
+                skipped: 0,
+                met: false,
+                counted: false,
+                skipped_here: false,
+            });
+        }
+        self.turns.len().checked_sub(1)
     }
 
     /// Slots come newest first, each of them, with `None` for one not held. `step_of` is the step a
@@ -218,14 +321,18 @@ impl Skips {
             return;
         };
         let live = history.replay_counts(slot, row);
-        if row.level == SlotLevel::Skipped as u8 {
-            if let Some(after) = self.after.filter(|_| live) {
-                self.skip(history, slot, after.from, step_of(after.from));
-            }
+        let skipped = row.level == SlotLevel::Skipped as u8;
+        let clock = (!skipped && row.flags & HAS_CLOCK != 0).then_some(row.time_millis);
+        if row.level != SlotLevel::Incomplete as u8 {
+            let at = clock.or(self.after.map(|after| after.from));
+            let placed = at.and_then(|at| Some((at, step_of(at)?)));
+            self.decided(history, slot, skipped, live, placed);
+        }
+        if skipped {
             return;
         }
         // Still arriving, or never timed: what is below is placed by the block above it.
-        if row.flags & HAS_CLOCK == 0 {
+        let Some(from) = clock else {
             if row.flags & HAS_BLOCK != 0
                 && let Some(after) = &mut self.after
             {
@@ -233,52 +340,78 @@ impl Skips {
                 after.live = false;
             }
             return;
-        }
-        let from = row.time_millis;
+        };
         self.close(row, live);
         self.after = Some(Arrival { from, live });
-        if live
-            && let Some(step) = step_of(from).and_then(|index| self.steps.get_mut(index))
-            && step.is_none()
-        {
-            *step = Some(SkipStep {
-                count: 0,
-                slot,
-                at: from,
-            });
+    }
+
+    /// A slot that made a block or was skipped, with its moment and step where it is in the window.
+    fn decided(
+        &mut self,
+        history: &SlotHistory,
+        slot: Slot,
+        skipped: bool,
+        live: bool,
+        placed: Option<(u64, usize)>,
+    ) {
+        let Some(index) = self.turn_of(slot) else {
+            return;
+        };
+        let Some(turn) = self.turns.get_mut(index) else {
+            return;
+        };
+        turn.made_block |= !skipped;
+        turn.skipped = turn.skipped.saturating_add(usize::from(skipped && live));
+        let Some((at, step)) = placed else {
+            return;
+        };
+        turn.met = true;
+        turn.counted |= live;
+        turn.skipped_here |= skipped;
+        let ours = self.leaders.is_ours(turn.leader);
+        if live && let Some(held) = self.steps.get_mut(step) {
+            held.decided = held.decided.saturating_add(1);
+            held.newest.get_or_insert((slot, at));
+            if skipped {
+                self.skips.push(Skip {
+                    slot,
+                    at,
+                    step,
+                    turn: index,
+                });
+            }
+        }
+        if skipped && ours {
+            if self.own_steps.last() != Some(&step) {
+                self.own_steps.push(step);
+            }
+            self.list_own(history, slot, at);
         }
     }
 
-    fn skip(&mut self, history: &SlotHistory, slot: Slot, at: u64, step: Option<usize>) {
-        let Some(step) = step.and_then(|index| self.steps.get_mut(index)) else {
-            return;
-        };
-        let count = step.map_or(0, |step| step.count).saturating_add(1);
-        *step = Some(SkipStep { count, slot, at });
-
-        let turn_of = |slot: Slot| slot.checked_div(SLOTS_PER_TURN);
+    fn list_own(&mut self, history: &SlotHistory, slot: Slot, at: u64) {
         let same = self
-            .turns
+            .own
             .last_mut()
-            .filter(|turn| turn_of(turn.slot) == turn_of(slot));
+            .filter(|turn| turn_start(turn.slot) == turn_start(slot));
         if let Some(turn) = same {
             turn.slot = slot;
             turn.at = at;
         } else {
-            if self.turns.len() >= self.top_len {
+            if self.own.len() >= MAX_OWN {
                 return;
             }
-            self.turns.push(SkippedTurn {
+            self.own.push(SkippedTurn {
                 slot,
                 at,
                 turn: turn_slots(history, slot),
                 gap_ms: None,
             });
         }
-        self.run.get_or_insert(self.turns.len().saturating_sub(1));
+        self.run.get_or_insert(self.own.len().saturating_sub(1));
     }
 
-    /// The block before a run of skipped slots gives each turn in it the time without one.
+    /// The block before a run of skipped slots gives each of our turns in it the time without one.
     fn close(&mut self, before: &PackedSlot, live: bool) {
         let Some(run) = self.run.take() else {
             return;
@@ -293,36 +426,178 @@ impl Skips {
             .time_millis
             .saturating_add(u64::from(before.full_millis));
         let gap = after.from.saturating_sub(last_shred);
-        for turn in self.turns.iter_mut().skip(run) {
+        for turn in self.own.iter_mut().skip(run) {
             turn.gap_ms = turn.gap_ms.max(Some(gap));
         }
     }
 
-    fn series(&self) -> SeriesChart {
-        let read = || self.steps.iter().flatten();
-        let total = read().fold(0u64, |sum, step| sum.saturating_add(u64::from(step.count)));
-        let steps = read().count();
+    /// Whether its leader was active in each of `turns`, in their order.
+    fn active(&self) -> Vec<bool> {
+        let turns: Vec<Turn> = self
+            .turns
+            .iter()
+            .rev()
+            .map(|turn| Turn {
+                start: turn.start,
+                leader: turn.leader,
+                evidence: if turn.made_block {
+                    Evidence::MadeBlock
+                } else if turn.skipped == TURN_SLOTS {
+                    Evidence::Skipped
+                } else {
+                    Evidence::Unknown
+                },
+            })
+            .collect();
+        let mut active = active(&turns, self.leaders.count());
+        active.reverse();
+        active
+    }
+
+    fn finish(mut self) -> (SeriesChart, SkipReport) {
+        let active = self.active();
+        let is_active = |turn: usize| active.get(turn).copied().unwrap_or_default();
+        let series = self.series(is_active);
+        let slots = self.skips.len();
+        let mut slots_of = vec![0usize; self.turns.len()];
+        for skip in &self.skips {
+            if let Some(slots) = slots_of.get_mut(skip.turn) {
+                *slots = slots.saturating_add(1);
+            }
+        }
+        let mut up = vec![Tally::default(); self.leaders.count()];
+        let mut down = up.clone();
+        let mut own_turns = 0usize;
+        let mut own_skipped = 0usize;
+        for (index, (turn, slots)) in self.turns.iter().zip(slots_of).enumerate() {
+            if turn.met && self.leaders.is_ours(turn.leader) {
+                own_turns = own_turns.saturating_add(1);
+                own_skipped = own_skipped.saturating_add(usize::from(turn.skipped_here));
+            }
+            let side = if is_active(index) { &mut up } else { &mut down };
+            if turn.counted
+                && let Some(tally) = side.get_mut(turn.leader)
+            {
+                tally.add(slots);
+            }
+        }
+        let mut leaders: Vec<SkippingLeader> = up
+            .iter()
+            .enumerate()
+            .filter(|(_, tally)| tally.slots > 0)
+            .filter_map(|(leader, tally)| {
+                Some(SkippingLeader {
+                    identity: self.leaders.key(leader)?.to_string(),
+                    skipped: tally.skipped,
+                    turns: tally.turns,
+                    slots: tally.slots,
+                })
+            })
+            .collect();
+        leaders.sort_unstable_by(|a, b| {
+            b.slots
+                .cmp(&a.slots)
+                .then_with(|| a.identity.cmp(&b.identity))
+        });
+        leaders.truncate(MAX_LEADERS);
+        // A block repaired late has a later clock than its neighbours, so these can come out of order.
+        self.own_steps.sort_unstable();
+        self.own_steps.dedup();
+        let report = SkipReport {
+            slots,
+            own: OwnTurns {
+                turns: own_turns,
+                skipped: own_skipped,
+                steps: self.own_steps,
+                listed: self.own,
+            },
+            leaders,
+            down: DownLeaders {
+                leaders: down.iter().filter(|tally| tally.turns > 0).count(),
+                turns: down
+                    .iter()
+                    .fold(0, |sum, tally| tally.turns.saturating_add(sum)),
+                slots: down
+                    .iter()
+                    .fold(0, |sum, tally| tally.slots.saturating_add(sum)),
+            },
+        };
+        (series, report)
+    }
+
+    /// The skips of active leaders over every decided slot, in parts per million.
+    fn series(&self, is_active: impl Fn(usize) -> bool) -> SeriesChart {
+        let mut skipped: Vec<(u32, Option<(Slot, u64)>)> = vec![(0, None); self.steps.len()];
+        for skip in self.skips.iter().filter(|skip| is_active(skip.turn)) {
+            if let Some((count, first)) = skipped.get_mut(skip.step) {
+                *count = count.saturating_add(1);
+                *first = Some((skip.slot, skip.at));
+            }
+        }
+        let share = |skips: u64, decided: u64| {
+            skips
+                .saturating_mul(PARTS)
+                .checked_div(decided)
+                .unwrap_or_default()
+        };
+        let fullest = self.steps.iter().map(|step| step.decided).max();
+        // One skipped turn would fill a step of few slots, as the newest one is at first.
+        let shares: Vec<Option<u64>> = self
+            .steps
+            .iter()
+            .zip(&skipped)
+            .map(|(step, (count, _))| {
+                (step.decided > 0 && Some(step.decided.saturating_mul(2)) >= fullest)
+                    .then(|| share(u64::from(*count), u64::from(step.decided)))
+            })
+            .collect();
+        let (all_skipped, all_decided) = self.steps.iter().zip(&skipped).fold(
+            (0u64, 0u64),
+            |(skips, decided), (step, (count, _))| {
+                (
+                    skips.saturating_add(u64::from(*count)),
+                    decided.saturating_add(u64::from(step.decided)),
+                )
+            },
+        );
         SeriesChart {
             key: SeriesKey::Skipped,
-            mean: self
-                .steps
+            mean: shares
                 .iter()
-                .map(|step| step.map(|step| step.count as f32))
+                .map(|share| share.map(|share| share as f32))
                 .collect(),
             max: vec![None; self.steps.len()],
-            max_slot: self
-                .steps
+            max_slot: skipped
                 .iter()
-                .map(|step| step.filter(|step| step.count > 0).map(|step| step.slot))
+                .map(|(_, first)| first.map(|(slot, _)| slot))
                 .collect(),
-            average: (steps > 0).then(|| total as f64 / steps as f64),
+            average: (all_decided > 0).then(|| share(all_skipped, all_decided) as f64),
             // The newest of those alike.
-            peak: read().max_by_key(|step| step.count).map(|step| Peak {
-                value: u64::from(step.count),
-                slot: step.slot,
-                at: step.at,
-            }),
+            peak: shares
+                .iter()
+                .zip(self.steps.iter().zip(&skipped))
+                .filter_map(|(share, (step, (_, first)))| {
+                    let (slot, at) = first.or(step.newest)?;
+                    share.map(|value| Peak { value, slot, at })
+                })
+                .max_by_key(|peak| peak.value),
         }
+    }
+}
+
+/// A leader's turns in the window, and what of them was skipped.
+#[derive(Debug, Clone, Copy, Default)]
+struct Tally {
+    turns: usize,
+    skipped: usize,
+    slots: usize,
+}
+
+impl Tally {
+    fn add(&mut self, slots: usize) {
+        self.turns = self.turns.saturating_add(1);
+        self.skipped = self.skipped.saturating_add(usize::from(slots > 0));
+        self.slots = self.slots.saturating_add(slots);
     }
 }
 
@@ -336,12 +611,16 @@ struct Building<'a> {
     steps: Vec<Vec<Step>>,
     peaks: Vec<Option<Peak>>,
     top: Vec<TopBlock>,
-    skips: Option<Skips>,
+    skips: Option<Skips<'a>>,
+}
+
+fn turn_start(slot: Slot) -> Slot {
+    slot.saturating_sub(slot.checked_rem(SLOTS_PER_TURN).unwrap_or_default())
 }
 
 /// The turn `slot` belongs to, read from the rows themselves: some may lie outside the window.
 fn turn_slots(history: &SlotHistory, slot: Slot) -> [Option<bool>; TURN_SLOTS] {
-    let first = slot.saturating_sub(slot.checked_rem(SLOTS_PER_TURN).unwrap_or_default());
+    let first = turn_start(slot);
     std::array::from_fn(|index| {
         let level = history.get(first.saturating_add(index as u64))?.level;
         (level != SlotLevel::Incomplete as u8).then_some(level == SlotLevel::Skipped as u8)
@@ -358,7 +637,7 @@ fn step_index(params: &ChartParams, step_ms: u64, at: u64) -> Option<usize> {
 }
 
 impl<'a> Building<'a> {
-    fn new(params: &'a ChartParams) -> Self {
+    fn new(params: &'a ChartParams, epochs: &'a [EpochInfo]) -> Self {
         let span = params.to.saturating_sub(params.from);
         let points = params.points.clamp(1, MAX_POINTS) as u64;
         let step_ms = span.div_ceil(points).max(1);
@@ -377,7 +656,7 @@ impl<'a> Building<'a> {
             skips: params
                 .series
                 .contains(&SeriesKey::Skipped)
-                .then(|| Skips::new(steps, top_len)),
+                .then(|| Skips::new(Leaders::new(epochs, params.identity.as_deref()), steps)),
         }
     }
 
@@ -443,6 +722,7 @@ impl<'a> Building<'a> {
     }
 
     fn finish(self) -> SlotChart {
+        let (skipped, skips) = self.skips.map(Skips::finish).unzip();
         let series = self
             .params
             .series
@@ -450,8 +730,8 @@ impl<'a> Building<'a> {
             .zip(&self.steps)
             .zip(self.peaks)
             .map(|((key, steps), peak)| {
-                if let (SeriesKey::Skipped, Some(skips)) = (key, &self.skips) {
-                    return skips.series();
+                if let (SeriesKey::Skipped, Some(skipped)) = (key, &skipped) {
+                    return skipped.clone();
                 }
                 let mean = |sum: u64, count: u64| (count > 0).then(|| sum as f64 / count as f64);
                 let (sum, count) = steps.iter().fold((0u64, 0u64), |(sum, count), step| {
@@ -487,15 +767,21 @@ impl<'a> Building<'a> {
             first_slot: self.first_slot,
             series,
             top: self.top,
-            skipped_turns: self.skips.map(|skips| skips.turns).unwrap_or_default(),
+            skips,
         }
     }
 }
 
-/// Reads down from `before` until the rows are older than the window, taking the lock a page at a
-/// time so the collector is not held up. `None` where the lock is poisoned.
-pub fn chart(history: &RwLock<SlotHistory>, params: &ChartParams) -> Option<SlotChart> {
-    let mut building = Building::new(params);
+/// Reads down from `before` until the rows are older than the window, or for skips to the oldest
+/// held, as whether a leader is down shows only over many turns. Takes the lock a page at a time so
+/// the collector is not held up; `None` where it is poisoned.
+pub fn chart(
+    history: &RwLock<SlotHistory>,
+    epochs: &[EpochInfo],
+    params: &ChartParams,
+) -> Option<SlotChart> {
+    let mut building = Building::new(params, epochs);
+    let mut in_window = true;
     let capacity = history.read().ok()?.capacity() as u64;
     let floor = params.before.saturating_sub(capacity);
     let mut end = params.before;
@@ -506,7 +792,7 @@ pub fn chart(history: &RwLock<SlotHistory>, params: &ChartParams) -> Option<Slot
         for slot in (start..end).rev() {
             let row = held.get(slot);
             building.count_skips(&held, slot, row);
-            let Some(row) = row.filter(|row| row.flags & HAS_CLOCK != 0) else {
+            let Some(row) = row.filter(|row| in_window && row.flags & HAS_CLOCK != 0) else {
                 continue;
             };
             newest = newest.max(Some(row.time_millis));
@@ -515,6 +801,9 @@ pub fn chart(history: &RwLock<SlotHistory>, params: &ChartParams) -> Option<Slot
         // One older row is not the end: a slot repaired late has a later clock than its neighbours.
         // A page with no clock at all is a gap.
         if newest.is_some_and(|newest| newest < params.from) {
+            in_window = false;
+        }
+        if !in_window && building.skips.is_none() {
             break;
         }
         end = start;
@@ -550,11 +839,12 @@ mod tests {
             to,
             points,
             top: 0,
+            identity: None,
         }
     }
 
     fn chart_of(history: SlotHistory, params: &ChartParams) -> SlotChart {
-        chart(&RwLock::new(history), params).unwrap()
+        chart(&RwLock::new(history), &[], params).unwrap()
     }
 
     #[test]
@@ -761,7 +1051,7 @@ mod tests {
         );
         asked.top = 3;
         let history = RwLock::new(history);
-        let top = chart(&history, &asked).unwrap().top;
+        let top = chart(&history, &[], &asked).unwrap().top;
         // The newer of two alike comes first.
         assert_eq!(
             top.iter().map(|block| block.slot).collect::<Vec<_>>(),
@@ -769,9 +1059,9 @@ mod tests {
         );
         assert_eq!(top[2].values, [Some(40), Some(400)]);
         asked.top = usize::MAX;
-        assert_eq!(chart(&history, &asked).unwrap().top.len(), 5);
+        assert_eq!(chart(&history, &[], &asked).unwrap().top.len(), 5);
         asked.top = 0;
-        assert!(chart(&history, &asked).unwrap().top.is_empty());
+        assert!(chart(&history, &[], &asked).unwrap().top.is_empty());
     }
 
     fn skip(history: &mut SlotHistory, slots: std::ops::RangeInclusive<Slot>) {
@@ -780,68 +1070,262 @@ mod tests {
         }
     }
 
-    /// Skips over three one-second steps, and up to `top` turns.
-    fn skips_of(history: SlotHistory, top: usize) -> SlotChart {
+    /// An epoch of 16 turns from slot 0, ours but for those `others` names by their place.
+    fn schedule(others: &[(usize, &str)]) -> Vec<EpochInfo> {
+        let mut turns = vec![0; 16];
+        let mut leaders = vec!["us".to_string()];
+        for (turn, name) in others {
+            let index = leaders.iter().position(|held| held == name);
+            turns[*turn] = index.unwrap_or(leaders.len()) as u16;
+            if index.is_none() {
+                leaders.push(name.to_string());
+            }
+        }
+        vec![EpochInfo {
+            epoch: 0,
+            start_slot: 0,
+            end_slot: 63,
+            slots_in_epoch: 64,
+            my_leader_slots: Vec::new(),
+            leaders,
+            turns,
+            block_cost_limit: 0,
+            account_cost_limit: 0,
+        }]
+    }
+
+    /// Skips over three one-second steps.
+    fn skips_of(history: SlotHistory, epochs: &[EpochInfo]) -> (SeriesChart, SkipReport) {
         let mut asked = params(
             &[SeriesKey::Skipped, SeriesKey::Repaired],
             64,
             AT.saturating_add(3000),
             3,
         );
-        asked.top = top;
-        chart_of(history, &asked)
+        asked.identity = Some("us".to_string());
+        let mut chart = chart(&RwLock::new(history), epochs, &asked).unwrap();
+        (chart.series.remove(0), chart.skips.unwrap())
+    }
+
+    /// Our skipped turns, where every turn is ours.
+    fn own_of(history: SlotHistory) -> Vec<SkippedTurn> {
+        skips_of(history, &schedule(&[])).1.own.listed
     }
 
     #[test]
-    fn test_a_skipped_turn_lands_in_the_step_of_the_block_after_it() {
+    fn test_skips_are_a_share_of_the_slots_of_the_step_of_the_block_after_them() {
         let mut history = SlotHistory::new(64);
-        block(&mut history, 11, AT.saturating_add(300), 1);
+        for slot in 8..=11 {
+            block(&mut history, slot, AT.saturating_add(300), 1);
+        }
         skip(&mut history, 12..=15);
         // One with a clock of its own, from shreds that never made a block.
         history.record_test_row(13, |row| {
             row.flags = HAS_CLOCK;
             row.time_millis = AT.saturating_add(600);
         });
-        block(&mut history, 16, AT.saturating_add(1200), 1);
-        block(&mut history, 17, AT.saturating_add(2100), 1);
-        let chart = skips_of(history, 5);
-        let skipped = &chart.series[0];
-        assert_eq!(skipped.mean, [Some(0.0), Some(4.0), Some(0.0)]);
+        for slot in 16..=19 {
+            block(&mut history, slot, AT.saturating_add(1200), 1);
+        }
+        for slot in 20..=23 {
+            block(&mut history, slot, AT.saturating_add(2100), 1);
+        }
+        let (skipped, report) = skips_of(history, &schedule(&[]));
+        assert_eq!(skipped.mean, [Some(0.0), Some(500_000.0), Some(0.0)]);
         assert_eq!(skipped.max, [None, None, None]);
         assert_eq!(skipped.max_slot, [None, Some(12), None]);
-        assert_eq!(skipped.average, Some(4.0 / 3.0));
+        assert_eq!(skipped.average, Some(250_000.0));
         let at = AT.saturating_add(1200);
         assert_eq!(
             skipped.peak,
             Some(Peak {
-                value: 4,
+                value: 500_000,
                 slot: 12,
                 at
             })
         );
+        assert_eq!(report.slots, 4);
         // Full 200 ms after its first shred, so 700 ms from its last to the next block's first.
         assert_eq!(
-            chart.skipped_turns,
-            [SkippedTurn {
-                slot: 12,
-                at,
-                turn: [Some(true); 4],
-                gap_ms: Some(700)
-            }]
+            report.own,
+            OwnTurns {
+                turns: 4,
+                skipped: 1,
+                steps: vec![1],
+                listed: vec![SkippedTurn {
+                    slot: 12,
+                    at,
+                    turn: [Some(true); 4],
+                    gap_ms: Some(700)
+                }]
+            }
         );
-        assert!(chart.top.is_empty());
     }
 
     #[test]
-    fn test_a_gap_is_not_measured_across_an_untimed_block() {
+    fn test_a_leader_that_is_down_counts_among_the_slots_and_not_the_skips() {
         let mut history = SlotHistory::new(64);
         block(&mut history, 11, AT, 1);
-        skip(&mut history, 12..=15);
-        history.record_test_row(16, |row| row.flags = HAS_BLOCK);
-        block(&mut history, 17, AT.saturating_add(1200), 1);
-        let turns = skips_of(history, 5).skipped_turns;
-        assert_eq!(turns.len(), 1);
-        assert_eq!((turns[0].turn, turns[0].gap_ms), ([Some(true); 4], None));
+        skip(&mut history, 12..=17);
+        block(&mut history, 18, AT.saturating_add(500), 1);
+        block(&mut history, 20, AT.saturating_add(600), 1);
+        let epochs = schedule(&[(3, "gone"), (4, "late")]);
+        let (skipped, report) = skips_of(history, &epochs);
+        // Two of the nine: 11, the six skipped, 18 and 20.
+        assert_eq!(skipped.mean, [Some(222_222.0), None, None]);
+        assert_eq!(skipped.max_slot, [Some(16), None, None]);
+        assert_eq!(report.slots, 6);
+        assert_eq!(
+            report.leaders,
+            [SkippingLeader {
+                identity: "late".to_string(),
+                skipped: 1,
+                turns: 1,
+                slots: 2
+            }]
+        );
+        assert_eq!(
+            report.down,
+            DownLeaders {
+                leaders: 1,
+                turns: 1,
+                slots: 4
+            }
+        );
+        assert_eq!((report.own.turns, report.own.skipped), (2, 0));
+    }
+
+    #[test]
+    fn test_leaders_are_judged_by_turns_from_before_the_window() {
+        let mut history = SlotHistory::new(20_000);
+        // Its only block, a page and more before the window.
+        block(&mut history, 1, AT.saturating_sub(60_000), 1);
+        for slot in 9_000..=9_003 {
+            block(&mut history, slot, AT.saturating_sub(3000), 1);
+        }
+        skip(&mut history, 15_000..=15_003);
+        block(&mut history, 15_004, AT, 1);
+        let epoch = |turns: Vec<u16>| EpochInfo {
+            end_slot: 15_007,
+            leaders: vec!["us".to_string(), "them".to_string()],
+            turns,
+            ..schedule(&[]).remove(0)
+        };
+        let mut turns = vec![0; 3_752];
+        turns[3_750] = 1;
+        let mut asked = params(&[SeriesKey::Skipped], 15_005, AT.saturating_add(1000), 1);
+        asked.identity = Some("us".to_string());
+        let history = RwLock::new(history);
+        let read = |turns: Vec<u16>| chart(&history, &[epoch(turns)], &asked).unwrap();
+        let down = read(turns.clone());
+        assert_eq!(down.series[0].mean, [Some(0.0)]);
+        assert_eq!(down.skips.unwrap().down.slots, 4);
+        turns[0] = 1;
+        let up = read(turns);
+        assert_eq!(up.series[0].mean, [Some(800_000.0)]);
+        // What is said to be held is still of the first page past the window.
+        assert_eq!(up.held_from, Some(AT.saturating_sub(3000)));
+        assert_eq!(up.first_slot, [Some(15_004)]);
+    }
+
+    /// The skips of one step where `them` lead every 3,000th turn and we the rest.
+    fn them_of(history: SlotHistory, before: Slot) -> SkipReport {
+        let epoch = EpochInfo {
+            end_slot: 119_999,
+            leaders: vec!["us".to_string(), "them".to_string()],
+            turns: (0..30_000u32)
+                .map(|turn| u16::from(turn.checked_rem(3_000) == Some(0)))
+                .collect(),
+            ..schedule(&[]).remove(0)
+        };
+        let asked = params(&[SeriesKey::Skipped], before, AT.saturating_add(1000), 1);
+        chart(&RwLock::new(history), &[epoch], &asked)
+            .unwrap()
+            .skips
+            .unwrap()
+    }
+
+    #[test]
+    fn test_a_leader_goes_down_past_five_turns_skipped_whole() {
+        let read = |last: u64, change: &dyn Fn(&mut SlotHistory)| {
+            let mut history = SlotHistory::new(120_000);
+            block(&mut history, 12_000, AT, 1);
+            for turn in 2..=last {
+                let start = turn.saturating_mul(12_000);
+                skip(&mut history, start..=start.saturating_add(3));
+                block(&mut history, start.saturating_add(4), AT, 1);
+            }
+            change(&mut history);
+            let report = them_of(history, 119_999);
+            (report.slots, report.down.slots)
+        };
+        assert_eq!(read(6, &|_| {}), (20, 0));
+        assert_eq!(read(7, &|_| {}), (24, 4));
+        // One with a slot undecided does not count towards the five.
+        let undecided = |history: &mut SlotHistory| {
+            history.record_test_row(36_001, |row| row.level = SlotLevel::Incomplete as u8);
+        };
+        assert_eq!(read(7, &undecided), (23, 0));
+    }
+
+    #[test]
+    fn test_a_block_from_catching_up_shows_its_leader_up() {
+        let read = |made: bool| {
+            let mut history = SlotHistory::new(120_000);
+            if made {
+                block(&mut history, 12_000, AT, 1);
+            }
+            skip(&mut history, 24_000..=24_003);
+            block(&mut history, 24_004, AT, 1);
+            history.set_live_from(20_000);
+            them_of(history, 24_005).down.slots
+        };
+        assert_eq!((read(true), read(false)), (0, 4));
+    }
+
+    #[test]
+    fn test_our_steps_come_once_each_and_in_order_past_a_block_repaired_late() {
+        let mut history = SlotHistory::new(64);
+        for (slot, at) in [(8, 2000), (12, 1000), (16, 2000)] {
+            skip(&mut history, slot..=slot);
+            for after in 1..=3 {
+                block(
+                    &mut history,
+                    slot.saturating_add(after),
+                    AT.saturating_add(at),
+                    1,
+                );
+            }
+        }
+        let (_, report) = skips_of(history, &schedule(&[]));
+        assert_eq!(report.own.steps, [1, 2]);
+    }
+
+    #[test]
+    fn test_a_slot_with_no_known_leader_counts_for_nothing() {
+        let mut history = SlotHistory::new(128);
+        block(&mut history, 63, AT, 1);
+        skip(&mut history, 64..=67);
+        block(&mut history, 68, AT.saturating_add(1000), 1);
+        let mut asked = params(&[SeriesKey::Skipped], 80, AT.saturating_add(2000), 2);
+        asked.identity = Some("us".to_string());
+        let read = chart(&RwLock::new(history), &schedule(&[]), &asked).unwrap();
+        assert_eq!(read.series[0].mean, [Some(0.0), None]);
+        assert_eq!(read.skips.unwrap().slots, 0);
+    }
+
+    #[test]
+    fn test_a_step_of_few_slots_is_left_out_but_for_the_average() {
+        let mut history = SlotHistory::new(64);
+        for slot in 8..=17 {
+            block(&mut history, slot, AT.saturating_add(100), 1);
+        }
+        skip(&mut history, 18..=20);
+        block(&mut history, 21, AT.saturating_add(1100), 1);
+        let (skipped, _) = skips_of(history, &schedule(&[]));
+        assert_eq!(skipped.mean, [Some(0.0), None, None]);
+        assert_eq!(skipped.average, Some(214_285.0));
+        assert_eq!(skipped.peak.map(|peak| peak.value), Some(0));
     }
 
     #[test]
@@ -854,9 +1338,14 @@ mod tests {
         // Nothing of it has arrived, and the root has yet to pass it.
         history.record_test_row(14, |_| {});
         history.set_live_from(13);
-        let chart = skips_of(history, 5);
-        assert_eq!(chart.series[0].mean, [None, None, Some(0.0)]);
-        assert!(chart.skipped_turns.is_empty());
+        let (skipped, report) = skips_of(history, &schedule(&[]));
+        assert_eq!(skipped.mean, [None, None, Some(0.0)]);
+        assert_eq!(report.slots, 0);
+        assert!(report.leaders.is_empty());
+        // A turn of ours missed while catching up is still one missed.
+        assert_eq!((report.own.turns, report.own.skipped), (3, 1));
+        assert_eq!(report.own.steps, [1]);
+        assert_eq!(report.own.listed[0].gap_ms, None);
     }
 
     #[test]
@@ -864,8 +1353,7 @@ mod tests {
         let mut history = SlotHistory::new(64);
         block(&mut history, 10, AT, 1);
         block(&mut history, 11, AT.saturating_add(2000), 1);
-        let chart = skips_of(history, 5);
-        let skipped = &chart.series[0];
+        let (skipped, report) = skips_of(history, &schedule(&[]));
         assert_eq!(skipped.mean, [Some(0.0), None, Some(0.0)]);
         assert_eq!(skipped.max_slot, [None, None, None]);
         assert_eq!(skipped.average, Some(0.0));
@@ -873,13 +1361,54 @@ mod tests {
             skipped.peak.map(|peak| (peak.value, peak.slot)),
             Some((0, 11))
         );
-        let nothing = skips_of(SlotHistory::new(64), 5);
-        assert_eq!(nothing.series[0].average, None);
-        assert_eq!(nothing.series[0].peak, None);
+        assert_eq!(report.down.leaders, 0);
+        let (nothing, _) = skips_of(SlotHistory::new(64), &schedule(&[]));
+        assert_eq!((nothing.average, nothing.peak), (None, None));
     }
 
     #[test]
-    fn test_turns_come_newest_first_and_two_in_a_row_share_their_gap() {
+    fn test_leaders_with_most_slots_skipped_come_first() {
+        let names = ["f", "e", "d", "c", "b", "a"];
+        let others: Vec<(usize, &str)> = (1..).zip(names).chain((7..).zip(names)).collect();
+        let mut history = SlotHistory::new(64);
+        for turn in 1..=6u64 {
+            let start = turn.saturating_mul(SLOTS_PER_TURN);
+            block(&mut history, start, AT, 1);
+            // One each, and two by "d".
+            let last = start.saturating_add(if turn == 3 { 2 } else { 1 });
+            skip(&mut history, start.saturating_add(1)..=last);
+            for slot in last.saturating_add(1)..=start.saturating_add(3) {
+                block(&mut history, slot, AT, 1);
+            }
+        }
+        for turn in 7..=12u64 {
+            block(&mut history, turn.saturating_mul(SLOTS_PER_TURN), AT, 1);
+        }
+        let (_, report) = skips_of(history, &schedule(&others));
+        let ranked: Vec<_> = report
+            .leaders
+            .iter()
+            .map(|leader| (leader.identity.as_str(), leader.slots))
+            .collect();
+        // Those alike by their key, so rows keep their places.
+        assert_eq!(ranked, [("d", 2), ("a", 1), ("b", 1), ("c", 1), ("e", 1)]);
+        assert_eq!((report.leaders[0].skipped, report.leaders[0].turns), (1, 2));
+    }
+
+    #[test]
+    fn test_a_gap_is_not_measured_across_an_untimed_block() {
+        let mut history = SlotHistory::new(64);
+        block(&mut history, 11, AT, 1);
+        skip(&mut history, 12..=15);
+        history.record_test_row(16, |row| row.flags = HAS_BLOCK);
+        block(&mut history, 17, AT.saturating_add(1200), 1);
+        let turns = own_of(history);
+        assert_eq!(turns.len(), 1);
+        assert_eq!((turns[0].turn, turns[0].gap_ms), ([Some(true); 4], None));
+    }
+
+    #[test]
+    fn test_our_turns_come_newest_first_and_two_in_a_row_share_their_gap() {
         let mut history = SlotHistory::new(64);
         block(&mut history, 3, AT, 1);
         skip(&mut history, 4..=11);
@@ -894,32 +1423,41 @@ mod tests {
         for slot in 13..=18 {
             block(&mut history, slot, AT.saturating_add(1050), 1);
         }
-        let turns = |top: usize| {
-            let mut copy = SlotHistory::new(64);
-            for slot in 1..=24 {
-                if let Some(row) = history.get(slot) {
-                    copy.record_test_row(slot, |held| *held = *row);
-                }
-            }
-            skips_of(copy, top)
-                .skipped_turns
-                .iter()
-                .map(|turn| (turn.slot, turn.turn, turn.gap_ms))
-                .collect::<Vec<_>>()
-        };
         let whole = [Some(true); 4];
         let ends = [Some(true), Some(false), Some(false), Some(true)];
+        let (_, report) = skips_of(history, &schedule(&[]));
+        let turns: Vec<_> = report
+            .own
+            .listed
+            .iter()
+            .map(|turn| (turn.slot, turn.turn, turn.gap_ms))
+            .collect();
         assert_eq!(
-            turns(5),
+            turns,
             [
                 (20, ends, Some(600)),
                 (8, whole, Some(800)),
                 (4, whole, Some(800))
             ]
         );
-        // The turn left out is not added to the last one listed, whose gap is still measured.
-        assert_eq!(turns(2), [(20, ends, Some(600)), (8, whole, Some(800))]);
-        assert!(turns(0).is_empty());
+        assert_eq!(report.own.steps, [1, 2]);
+    }
+
+    #[test]
+    fn test_no_more_than_ten_of_our_turns_are_listed_and_all_are_counted() {
+        let mut history = SlotHistory::new(64);
+        block(&mut history, 3, AT, 1);
+        for turn in 1..=12u64 {
+            let start = turn.saturating_mul(SLOTS_PER_TURN);
+            skip(&mut history, start..=start);
+            for slot in 1..=3 {
+                block(&mut history, start.saturating_add(slot), AT, 1);
+            }
+        }
+        let (_, report) = skips_of(history, &schedule(&[]));
+        assert_eq!(report.own.listed.len(), MAX_OWN);
+        assert_eq!(report.own.listed[9].slot, 12);
+        assert_eq!((report.own.turns, report.own.skipped), (13, 12));
     }
 
     #[test]
@@ -933,11 +1471,7 @@ mod tests {
         block(&mut history, 13, AT.saturating_add(2100), 1);
         block(&mut history, 15, AT.saturating_add(2200), 1);
         skip(&mut history, 12..=12);
-        let turns: Vec<_> = skips_of(history, 5)
-            .skipped_turns
-            .iter()
-            .map(|turn| turn.turn)
-            .collect();
+        let turns: Vec<_> = own_of(history).iter().map(|turn| turn.turn).collect();
         assert_eq!(
             turns,
             [
@@ -955,7 +1489,7 @@ mod tests {
             skip(&mut history, 12..=15);
             block(&mut history, 16, AT.saturating_add(1000), 1);
             change(&mut history);
-            let turns = skips_of(history, 5).skipped_turns;
+            let turns = own_of(history);
             assert_eq!(turns.len(), 1);
             turns[0].gap_ms
         };
@@ -978,7 +1512,7 @@ mod tests {
         block(&mut history, 10, AT, 1);
         skip(&mut history, 12..=15);
         block(&mut history, 16, AT.saturating_add(2000), 1);
-        let turns = skips_of(history, 5).skipped_turns;
+        let turns = own_of(history);
         assert_eq!(turns.len(), 1);
         assert_eq!((turns[0].turn, turns[0].gap_ms), ([Some(true); 4], None));
     }

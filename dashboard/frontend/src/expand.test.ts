@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXPANDABLE, hostRequests, hostTrack, isDue, listed, panelOf, PANELS, reach, reachOfBars, reachOfLine, skippedText, slotKeys, slotTrack, spanAt, stepAt, valueText, type Track } from "./expand";
+import { EXPANDABLE, hostRequests, hostTrack, isDue, labelledSteps, panelOf, PANELS, reach, reachOfBars, reachOfLine, shareText, sized, skippedText, slotKeys, slotTrack, spanAt, stepAt, valueText, type Track } from "./expand";
 import type { HostRange, SlotChart } from "./types";
 
 const MOST_POINTS = 240;
@@ -22,7 +22,7 @@ const chart: SlotChart = {
     { key: "fill", mean: [null, null, null], max: [null, null, null], max_slot: [null, null, null], average: null, peak: null },
   ],
   top: [{ slot: 6, at: 10_400, values: [32_000, null] }],
-  skipped_turns: [{ slot: 4, at: 10_900, turn: [true, false, true, null], gap_ms: null }],
+  skips: null,
 };
 
 const range: HostRange = {
@@ -75,7 +75,7 @@ describe("panelOf", () => {
     expect(slotKeys(panelOf("transactions", true))).toEqual(["transactions", "failed", "fees", "tips", "compute"]);
   });
 
-  it("asks for the skips first, which pick each step's slot, and not for the figures of the list of turns", () => {
+  it("asks for the skips first, which pick each step's slot", () => {
     expect(slotKeys(panelOf("slots", true))).toEqual(["skipped", "repaired"]);
     expect(hostRequests(PANELS.slots.host)).toEqual([["slot_time", "finality_from_leader", "behind_cluster"]]);
   });
@@ -97,18 +97,43 @@ describe("panelOf", () => {
   });
 });
 
-describe("listed", () => {
-  it("lists the skipped turns for the slots, and the highest blocks for the rest", () => {
-    expect(listed(PANELS.slots, chart)).toEqual({
-      keys: ["gap_ms"],
-      rows: [{ slot: 4, at: 10_900, turn: [true, false, true, null], values: [null] }],
-    });
-    expect(listed(PANELS.replay, chart)).toEqual({ keys: ["replay", "fill"], rows: chart.top });
+describe("sized", () => {
+  const epochs = EXPANDABLE.map((name) => PANELS[name].windows.at(-1) ?? PANELS[name].opens);
+
+  it("ends every panel's windows with an epoch, sized to the pace of slots", () => {
+    for (const window of epochs) {
+      expect(window.label).toBe("1 epoch");
+      for (const millis of [150, 216.1, 218.8, 400]) {
+        const { millis: span, step } = sized(window, millis * 1e6);
+        expect(step % 10_000).toBe(0);
+        expect(span % step).toBe(0);
+        expect(span / step).toBeLessThanOrEqual(MOST_POINTS);
+        // No more than the history holds, and short of it by less than a step.
+        const held = 432_000 * millis;
+        expect(span).toBeLessThanOrEqual(held);
+        expect(held - span).toBeLessThan(step);
+      }
+    }
+    expect(sized(epochs[0], 216e6)).toEqual(epochs[0]);
   });
 
-  it("names each value of a row as the panel's figures do", () => {
-    const figures = PANELS.slots.ranked?.figures.filter(({ circles }) => !circles).map(({ key }) => key);
-    expect(listed(PANELS.slots, chart).keys).toEqual(figures);
+  it("leaves the other windows as they are", () => {
+    const [hour] = PANELS.slots.windows;
+    expect(sized(hour, 216e6)).toBe(hour);
+  });
+});
+
+describe("shareText", () => {
+  it("keeps a decimal below ten percent and does not round a skip away", () => {
+    expect([97.8, 9.96, 2.7, 0.1, 0.04, 0].map((part) => shareText(part, 100))).toEqual(["98%", "10%", "2.7%", "0.1%", "under 0.1%", "0.0%"]);
+    expect(shareText(0, 0)).toBe("0.0%");
+  });
+});
+
+describe("labelledSteps", () => {
+  it("leaves out a label too near the last one", () => {
+    expect(labelledSteps([], 240)).toEqual([]);
+    expect(labelledSteps([10, 45, 46, 81, 239], 240)).toEqual([10, 46, 239]);
   });
 });
 

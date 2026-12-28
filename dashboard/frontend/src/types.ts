@@ -1544,8 +1544,26 @@ export interface SlotChart {
   }[];
   /** Highest first by the first series asked for. */
   top: TopBlock[];
-  /** Newest first, as many as `top` asks for; none unless `skipped` is among the series. */
-  skipped_turns: SkippedTurn[];
+  /** Null unless `skipped` is among the series, which is then in parts per million. */
+  skips: SkipReport | null;
+}
+
+/** Who skipped a window's slots. */
+export interface SkipReport {
+  /** The slots skipped by a known leader since catching up, active or down. */
+  slots: number;
+  own: {
+    turns: number;
+    skipped: number;
+    /** The steps holding a skip of ours, oldest first. */
+    steps: number[];
+    /** Newest first, the latest few. */
+    listed: SkippedTurn[];
+  };
+  /** Most slots first, by the turns they were active in. */
+  leaders: { identity: string; skipped: number; turns: number; slots: number }[];
+  /** The turns whose leaders were down. */
+  down: { leaders: number; turns: number; slots: number };
 }
 
 export interface SkippedTurn {

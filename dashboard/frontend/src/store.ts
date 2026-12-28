@@ -52,7 +52,7 @@ export interface ScanParams {
 export interface Requests {
   "slot.range": { params: { first_slot: number; count: number }; reply: SlotRange };
   "slot.chart": {
-    params: { series: readonly string[]; before: number; from: number; to: number; points: number; top: number };
+    params: { series: readonly string[]; before: number; from: number; to: number; points: number; top: number; identity?: string };
     reply: SlotChart | null;
   };
   "host.range": {

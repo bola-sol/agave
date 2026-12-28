@@ -20,6 +20,7 @@ pub mod geoip;
 pub mod history;
 pub mod host_history;
 pub mod host_stats;
+pub mod leader_activity;
 pub mod meters;
 pub mod metrics_tap;
 pub mod mirror;
