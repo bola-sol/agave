@@ -18,17 +18,18 @@ import {
   reach,
   reachOfBars,
   reachOfLine,
+  skippedText,
   stepAt,
   valueText,
   type ChartWindow,
   type Expandable,
   type Figure,
+  type Listed,
   type Panel,
   type Track,
 } from "../expand";
 import { clockTime, count, dayText } from "../format";
 import { openAddress, plainClick, slotAddress } from "../route";
-import type { TopBlock } from "../types";
 import { useExpanded, type Drawn } from "../useExpand";
 import { useRequests, useRewind, useStoreInstance, useStoreValue } from "../useStore";
 import { WriterName } from "./WriterName";
@@ -482,7 +483,7 @@ function Ranked({
   heading: string;
   figures: readonly Figure[];
   keys: readonly string[];
-  blocks: readonly TopBlock[];
+  blocks: readonly Listed[];
   onPick: OnPick;
 }): ReactElement {
   const store = useStoreInstance();
@@ -514,13 +515,13 @@ function Ranked({
 function RankedRow({
   figures,
   keys,
-  block: { slot, at, values },
+  block: { slot, at, turn, values },
   leader,
   onPick,
 }: {
   figures: readonly Figure[];
   keys: readonly string[];
-  block: TopBlock;
+  block: Listed;
   leader: { key: string | null; name: string | null };
   onPick: OnPick;
 }): ReactElement {
@@ -533,10 +534,28 @@ function RankedRow({
         const value = values[keys.indexOf(figure.key)] ?? null;
         return (
           <span key={figure.key} data-label={figure.column ?? figure.label}>
-            {value === null ? "—" : `${valueText(figure, value * figure.scale)}${figure.suffix ?? ""}`}
+            {figure.circles && turn ? (
+              <TurnCircles turn={turn} />
+            ) : value === null ? (
+              "—"
+            ) : (
+              `${valueText(figure, value * figure.scale)}${figure.suffix ?? ""}`
+            )}
           </span>
         );
       })}
     </button>
+  );
+}
+
+/** A circle for each slot of a turn, in order. */
+function TurnCircles({ turn }: { turn: NonNullable<Listed["turn"]> }): ReactElement {
+  const text = skippedText(turn);
+  return (
+    <span className="turn-circles" role="img" aria-label={text} title={text}>
+      {turn.map((skipped, index) => (
+        <i key={index} className={skipped === null ? undefined : skipped ? "is-skipped" : "is-block"} />
+      ))}
+    </span>
   );
 }

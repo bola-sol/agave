@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXPANDABLE, hostRequests, hostTrack, isDue, listed, panelOf, PANELS, reach, reachOfBars, reachOfLine, slotKeys, slotTrack, spanAt, stepAt, valueText, type Track } from "./expand";
+import { EXPANDABLE, hostRequests, hostTrack, isDue, listed, panelOf, PANELS, reach, reachOfBars, reachOfLine, skippedText, slotKeys, slotTrack, spanAt, stepAt, valueText, type Track } from "./expand";
 import type { HostRange, SlotChart } from "./types";
 
 const MOST_POINTS = 240;
@@ -22,7 +22,7 @@ const chart: SlotChart = {
     { key: "fill", mean: [null, null, null], max: [null, null, null], max_slot: [null, null, null], average: null, peak: null },
   ],
   top: [{ slot: 6, at: 10_400, values: [32_000, null] }],
-  skipped_turns: [{ slot: 4, at: 10_900, skipped: 4, gap_ms: null }],
+  skipped_turns: [{ slot: 4, at: 10_900, turn: [true, false, true, null], gap_ms: null }],
 };
 
 const range: HostRange = {
@@ -100,15 +100,24 @@ describe("panelOf", () => {
 describe("listed", () => {
   it("lists the skipped turns for the slots, and the highest blocks for the rest", () => {
     expect(listed(PANELS.slots, chart)).toEqual({
-      keys: ["skipped", "gap_ms"],
-      rows: [{ slot: 4, at: 10_900, values: [4, null] }],
+      keys: ["gap_ms"],
+      rows: [{ slot: 4, at: 10_900, turn: [true, false, true, null], values: [null] }],
     });
     expect(listed(PANELS.replay, chart)).toEqual({ keys: ["replay", "fill"], rows: chart.top });
   });
 
   it("names each value of a row as the panel's figures do", () => {
-    const figures = PANELS.slots.ranked?.figures.map(({ key }) => key);
+    const figures = PANELS.slots.ranked?.figures.filter(({ circles }) => !circles).map(({ key }) => key);
     expect(listed(PANELS.slots, chart).keys).toEqual(figures);
+  });
+});
+
+describe("skippedText", () => {
+  it("names the slots of the turn that were skipped", () => {
+    expect(skippedText([true, true, true, true])).toBe("All 4 slots skipped");
+    expect(skippedText([false, true, false, null])).toBe("Slot 2 of 4 skipped");
+    expect(skippedText([true, false, true, false])).toBe("Slots 1 and 3 of 4 skipped");
+    expect(skippedText([true, true, false, true])).toBe("Slots 1, 2 and 4 of 4 skipped");
   });
 });
 

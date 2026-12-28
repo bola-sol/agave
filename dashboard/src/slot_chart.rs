@@ -24,7 +24,8 @@ pub const MAX_SERIES: usize = 5;
 /// The most blocks one reply ranks, or skipped turns it lists.
 pub const MAX_TOP: usize = 10;
 
-const SLOTS_PER_TURN: u64 = NUM_CONSECUTIVE_LEADER_SLOTS.get() as u64;
+const TURN_SLOTS: usize = NUM_CONSECUTIVE_LEADER_SLOTS.get();
+const SLOTS_PER_TURN: u64 = TURN_SLOTS as u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -132,7 +133,8 @@ pub struct SkippedTurn {
     pub slot: Slot,
     /// When the next block began to arrive.
     pub at: u64,
-    pub skipped: u32,
+    /// Whether each slot of the turn was skipped, in order; `None` where that is not known.
+    pub turn: [Option<bool>; TURN_SLOTS],
     /// The longest time in the turn from the last shred of the block before to the first of the
     /// block after; `None` where either was not timed live.
     pub gap_ms: Option<u64>,
@@ -218,7 +220,7 @@ impl Skips {
         let live = history.replay_counts(slot, row);
         if row.level == SlotLevel::Skipped as u8 {
             if let Some(after) = self.after.filter(|_| live) {
-                self.skip(slot, after.from, step_of(after.from));
+                self.skip(history, slot, after.from, step_of(after.from));
             }
             return;
         }
@@ -247,7 +249,7 @@ impl Skips {
         }
     }
 
-    fn skip(&mut self, slot: Slot, at: u64, step: Option<usize>) {
+    fn skip(&mut self, history: &SlotHistory, slot: Slot, at: u64, step: Option<usize>) {
         let Some(step) = step.and_then(|index| self.steps.get_mut(index)) else {
             return;
         };
@@ -262,7 +264,6 @@ impl Skips {
         if let Some(turn) = same {
             turn.slot = slot;
             turn.at = at;
-            turn.skipped = turn.skipped.saturating_add(1);
         } else {
             if self.turns.len() >= self.top_len {
                 return;
@@ -270,7 +271,7 @@ impl Skips {
             self.turns.push(SkippedTurn {
                 slot,
                 at,
-                skipped: 1,
+                turn: turn_slots(history, slot),
                 gap_ms: None,
             });
         }
@@ -336,6 +337,15 @@ struct Building<'a> {
     peaks: Vec<Option<Peak>>,
     top: Vec<TopBlock>,
     skips: Option<Skips>,
+}
+
+/// The turn `slot` belongs to, read from the rows themselves: some may lie outside the window.
+fn turn_slots(history: &SlotHistory, slot: Slot) -> [Option<bool>; TURN_SLOTS] {
+    let first = slot.saturating_sub(slot.checked_rem(SLOTS_PER_TURN).unwrap_or_default());
+    std::array::from_fn(|index| {
+        let level = history.get(first.saturating_add(index as u64))?.level;
+        (level != SlotLevel::Incomplete as u8).then_some(level == SlotLevel::Skipped as u8)
+    })
 }
 
 /// The step of `count` from `from` that `at` falls in.
@@ -521,6 +531,7 @@ mod tests {
     /// A full block at `at` that took `replay` microseconds.
     fn block(history: &mut SlotHistory, slot: Slot, at: u64, replay: u32) {
         history.record_test_row(slot, |row| {
+            row.level = SlotLevel::Completed as u8;
             row.flags = HAS_BLOCK | HAS_CLOCK | HAS_REPLAY | HAS_SHREDS;
             row.time_millis = at;
             row.replay_micros = replay;
@@ -814,7 +825,7 @@ mod tests {
             [SkippedTurn {
                 slot: 12,
                 at,
-                skipped: 4,
+                turn: [Some(true); 4],
                 gap_ms: Some(700)
             }]
         );
@@ -830,7 +841,7 @@ mod tests {
         block(&mut history, 17, AT.saturating_add(1200), 1);
         let turns = skips_of(history, 5).skipped_turns;
         assert_eq!(turns.len(), 1);
-        assert_eq!((turns[0].skipped, turns[0].gap_ms), (4, None));
+        assert_eq!((turns[0].turn, turns[0].gap_ms), ([Some(true); 4], None));
     }
 
     #[test]
@@ -893,16 +904,47 @@ mod tests {
             skips_of(copy, top)
                 .skipped_turns
                 .iter()
-                .map(|turn| (turn.slot, turn.skipped, turn.gap_ms))
+                .map(|turn| (turn.slot, turn.turn, turn.gap_ms))
                 .collect::<Vec<_>>()
         };
+        let whole = [Some(true); 4];
+        let ends = [Some(true), Some(false), Some(false), Some(true)];
         assert_eq!(
             turns(5),
-            [(20, 2, Some(600)), (8, 4, Some(800)), (4, 4, Some(800))]
+            [
+                (20, ends, Some(600)),
+                (8, whole, Some(800)),
+                (4, whole, Some(800))
+            ]
         );
         // The turn left out is not added to the last one listed, whose gap is still measured.
-        assert_eq!(turns(2), [(20, 2, Some(600)), (8, 4, Some(800))]);
+        assert_eq!(turns(2), [(20, ends, Some(600)), (8, whole, Some(800))]);
         assert!(turns(0).is_empty());
+    }
+
+    #[test]
+    fn test_a_turn_tells_which_of_its_slots_were_skipped_and_which_are_not_known() {
+        let mut history = SlotHistory::new(64);
+        // 8 is not held and 9 is undecided.
+        history.record_test_row(9, |_| {});
+        skip(&mut history, 10..=10);
+        block(&mut history, 11, AT.saturating_add(2000), 1);
+        skip(&mut history, 14..=14);
+        block(&mut history, 13, AT.saturating_add(2100), 1);
+        block(&mut history, 15, AT.saturating_add(2200), 1);
+        skip(&mut history, 12..=12);
+        let turns: Vec<_> = skips_of(history, 5)
+            .skipped_turns
+            .iter()
+            .map(|turn| turn.turn)
+            .collect();
+        assert_eq!(
+            turns,
+            [
+                [Some(true), Some(false), Some(true), Some(false)],
+                [None, None, Some(true), Some(false)],
+            ]
+        );
     }
 
     #[test]
@@ -938,7 +980,7 @@ mod tests {
         block(&mut history, 16, AT.saturating_add(2000), 1);
         let turns = skips_of(history, 5).skipped_turns;
         assert_eq!(turns.len(), 1);
-        assert_eq!((turns[0].skipped, turns[0].gap_ms), (4, None));
+        assert_eq!((turns[0].turn, turns[0].gap_ms), ([Some(true); 4], None));
     }
 
     #[test]
