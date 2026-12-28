@@ -32,7 +32,7 @@ const LEVELS: Array<[SlotLevel, string, string]> = [
   ["optimistically_confirmed", "confirmed", "The cluster has voted to confirm it"],
   ["rooted", "rooted", "This validator has rooted it"],
   ["finalized", "finalized", "Rooted by a supermajority of stake"],
-  ["skipped", "skipped", "The leader produced no block, or it did not arrive in time"],
+  ["skipped", "skipped", "The leader produced no block, or the chain did not keep it"],
 ];
 
 const LEVEL_NAMES = new Map<SlotLevel, string>(

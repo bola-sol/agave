@@ -184,6 +184,30 @@ pub(super) struct CertificateWalk {
 }
 
 impl Collector {
+    pub(super) fn record_readings(&mut self, readings: Vec<certs::FooterReading>) {
+        if readings.is_empty() {
+            return;
+        }
+        let mut history = self.history.write().unwrap();
+        for reading in readings {
+            let rewarded = reading.notarized.map(|(slot, basis_points)| {
+                history.record_notarized(slot, basis_points);
+                slot
+            });
+            let finalized = reading.fast.map(|fast| {
+                history.record_final_path(reading.slot, fast);
+                reading.slot
+            });
+            // The ring lacks a slot from before this run, so only the history can settle it.
+            self.unsettled.extend(
+                [rewarded, finalized]
+                    .into_iter()
+                    .flatten()
+                    .filter(|slot| self.slots.get(*slot).is_none()),
+            );
+        }
+    }
+
     pub(super) fn collect_vote_certs(&mut self, root_bank: &Bank) {
         if !root_bank.is_alpenglow() || self.last_completed_slot == 0 {
             return;
@@ -214,17 +238,7 @@ impl Collector {
             self.metrics_tap.note_block_closed(slot, nanos);
             self.block_lives.note_closed(slot, nanos);
         }
-        if !readings.is_empty() {
-            let mut history = self.history.write().unwrap();
-            for reading in readings {
-                if let Some((rewarded, basis_points)) = reading.notarized {
-                    history.record_notarized(rewarded, basis_points);
-                }
-                if let Some(fast) = reading.fast {
-                    history.record_final_path(reading.slot, fast);
-                }
-            }
-        }
+        self.record_readings(readings);
         for votes in self.metrics_tap.take_block_votes() {
             self.block_lives
                 .note_votes(votes.slot, votes.vote_us, votes.finalized_us);

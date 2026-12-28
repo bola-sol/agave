@@ -233,6 +233,9 @@ impl SlotHistory {
             row.flags |= HAS_REPLAYED;
             row.replayed_millis = clamp(millis);
         }
+        if entry.level == SlotLevel::Skipped {
+            row.flags &= !BLOCK_PARTS;
+        }
         row.flags = (row.flags & !REWARD_MASK) | reward_bits(entry.reward);
         row.left_out = entry.left_out.unwrap_or(0);
     }
@@ -274,13 +277,13 @@ impl SlotHistory {
         taken
     }
 
-    /// Sets a read-back row's level once the chain has judged it; a skipped slot loses its block.
+    /// Sets a row's level once the chain has judged it; a skipped slot loses its block.
     pub fn settle(&mut self, slot: Slot, level: SlotLevel) {
         let index = self.index(slot);
         let Some((held, row)) = self.rows.get_mut(index) else {
             return;
         };
-        if *held != slot || row.flags & READ_BACK == 0 || row.level >= SlotLevel::Rooted as u8 {
+        if *held != slot || row.level >= SlotLevel::Rooted as u8 {
             return;
         }
         row.level = level as u8;
@@ -424,6 +427,9 @@ impl ReadBack {
         let row = self.history.row(entry.slot);
         if let Some(before) = kept {
             row.level = row.level.max(before.level);
+            if row.level == SlotLevel::Skipped as u8 {
+                row.flags &= !BLOCK_PARTS;
+            }
             if entry.reward.is_none() {
                 row.flags = (row.flags & !REWARD_MASK) | (before.flags & REWARD_MASK);
             }
@@ -1016,6 +1022,38 @@ mod tests {
         live.settle(12, SlotLevel::Skipped);
         assert_eq!(live.get(12).unwrap().level, SlotLevel::Finalized as u8);
         assert!(live.unsettled(10).is_empty());
+    }
+
+    #[test]
+    fn test_a_block_the_chain_dropped_leaves_its_row() {
+        let mut replayed = finalized(10, 500);
+        replayed.level = SlotLevel::Completed;
+        let mut dropped = replayed.clone();
+        dropped.level = SlotLevel::Skipped;
+        dropped.block = None;
+        let mut live = SlotHistory::new(64);
+        live.record(&replayed);
+        assert_ne!(live.get(10).unwrap().flags & HAS_BLOCK, 0);
+        live.record(&dropped);
+        // Read back too, where a segment opens with an older copy.
+        let fill = read_back(&[
+            (replayed.clone(), 1, false),
+            (dropped, 1, false),
+            (replayed, 1, false),
+        ]);
+        for row in [live.get(10), fill.history().get(10)] {
+            let row = row.unwrap();
+            assert_eq!(row.level, SlotLevel::Skipped as u8);
+            assert_eq!(row.flags & BLOCK_PARTS, 0);
+        }
+    }
+
+    #[test]
+    fn test_a_row_only_a_certificate_made_is_settled() {
+        let mut live = SlotHistory::new(64);
+        live.record_notarized(10, 9_000);
+        live.settle(10, SlotLevel::Finalized);
+        assert_eq!(live.get(10).unwrap().level, SlotLevel::Finalized as u8);
     }
 
     #[test]

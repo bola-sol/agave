@@ -1595,7 +1595,7 @@ impl Collector {
             let fresh = self
                 .slots
                 .get(slot)
-                .is_none_or(|entry| entry.block.is_none());
+                .is_none_or(|entry| entry.block.is_none() && entry.level != SlotLevel::Skipped);
             let tips = if fresh {
                 self.tips.as_mut().and_then(|meter| {
                     let before_tips = before
@@ -1642,10 +1642,9 @@ impl Collector {
                 }
             }
 
-            let level = classify_slot(slot, root, confirmed, finalized);
             let was_full = self.slots.get(slot).and_then(SlotEntry::full_at).is_some();
             if let Some(entry) = self.slots.update(slot, |entry| {
-                entry.level = level;
+                entry.level = SlotLevel::Completed;
                 if let Some(detail) = &detail {
                     entry.block = Some(detail.clone());
                 }
@@ -1701,19 +1700,24 @@ impl Collector {
         self.settle_read_back(root_bank);
         let retimed = self.retime(&became_full, &mut changed);
 
-        // The loop above no longer covers slots that have fallen out of bank
-        // forks, so their levels advance from the roots directly.
-        changed.extend(self.slots.promote(finalized, SlotLevel::Finalized));
-        changed.extend(self.slots.promote(root, SlotLevel::Rooted));
+        changed.extend(self.slots.promote(
+            confirmed,
+            SlotLevel::Completed,
+            SlotLevel::OptimisticallyConfirmed,
+        ));
+        changed.extend(self.settle_slots(root_bank));
         changed.extend(
             self.slots
-                .promote(confirmed, SlotLevel::OptimisticallyConfirmed),
+                .promote(finalized, SlotLevel::Rooted, SlotLevel::Finalized),
         );
-
-        changed.extend(self.settle_incomplete(root_bank));
         self.totals = self.totals.split_off(&root.saturating_sub(TOTALS_KEPT));
 
-        for entry in &changed {
+        // A slot can pass several levels in a tick; only where it ends is sent.
+        let latest: BTreeMap<Slot, SlotEntry> = changed
+            .into_iter()
+            .map(|entry| (entry.slot, entry))
+            .collect();
+        for entry in latest.values() {
             self.publish_slot(entry);
         }
         // The bundle stage reports a slot after its bank freezes.
@@ -1742,23 +1746,29 @@ impl Collector {
         }
     }
 
-    /// Slots the root has passed that never replayed here, judged by the chain's own record: after a
-    /// start, a block can be known from its certificate alone.
-    fn settle_incomplete(&mut self, root_bank: &Bank) -> Vec<SlotEntry> {
-        let due = self.slots.incomplete_below(root_bank.slot());
+    /// Settles the slots the root has reached: by the ledger where it rooted them, and by the chain's
+    /// own record where not, as a block replayed here may be one the chain dropped.
+    fn settle_slots(&mut self, root_bank: &Bank) -> Vec<SlotEntry> {
+        let (rooted, due): (Vec<Slot>, Vec<Slot>) = self
+            .slots
+            .unsettled_to(root_bank.slot())
+            .into_iter()
+            .partition(|slot| self.ctx.blockstore.is_root(*slot));
+        let mut verdicts: Vec<(Slot, SlotLevel)> = rooted
+            .into_iter()
+            .map(|slot| (slot, SlotLevel::Rooted))
+            .collect();
         // Read only when a slot has come due: the sysvar is a 128 KB bitmap.
-        if due.is_empty() {
-            return Vec::new();
+        if !due.is_empty()
+            && let Some(chain) = root_bank.get_slot_history()
+        {
+            verdicts.extend(judge_slots(due, |slot| chain.check(slot)).0);
         }
-        let Some(chain) = root_bank.get_slot_history() else {
-            return Vec::new();
-        };
-        let (verdicts, _) = judge_slots(due, |slot| chain.check(slot));
         self.slots.settle(verdicts)
     }
 
-    /// Read-back rows the recording left below rooted, judged once the root passes them, by the
-    /// chain's own record: the ledger lacks the blocks a newer snapshot passed over.
+    /// Rows only the history holds, judged by the chain's own record once the root passes them: the
+    /// ledger lacks the blocks a newer snapshot passed over.
     fn settle_read_back(&mut self, root_bank: &Bank) {
         let root = root_bank.slot();
         // Read only when a slot has come due: the sysvar is a 128 KB bitmap.
@@ -1802,7 +1812,7 @@ impl Collector {
             unsettled,
             ..
         } = refilled;
-        self.unsettled = unsettled;
+        self.unsettled.extend(unsettled);
         let read = blocks.len();
         let blockstore = &self.ctx.blockstore;
         let lowest = blockstore.lowest_slot();
@@ -2509,25 +2519,12 @@ fn count_epoch_credits(view: &solana_vote::vote_state_view::VoteStateView, epoch
         .map_or(0, |item| item.credits().saturating_sub(item.prev_credits()))
 }
 
-/// Most settled first: the thresholds cross while the commitment cache lags the root at startup.
 /// The country of a validator's gossip address, for one not on the peer table.
 fn country_of(cluster_info: &ClusterInfo, key: &Pubkey) -> Option<&'static str> {
     cluster_info
         .lookup_contact_info(key, |contact| contact.gossip())
         .flatten()
         .and_then(|addr| geoip::country(addr.ip()))
-}
-
-fn classify_slot(slot: Slot, root: Slot, confirmed: Slot, finalized: Slot) -> SlotLevel {
-    if slot <= finalized {
-        SlotLevel::Finalized
-    } else if slot <= root {
-        SlotLevel::Rooted
-    } else if slot <= confirmed {
-        SlotLevel::OptimisticallyConfirmed
-    } else {
-        SlotLevel::Completed
-    }
 }
 
 /// Keyed by identity: several staked vote accounts are one validator.
@@ -2794,7 +2791,7 @@ fn judge_slots(
     let mut waiting = Vec::new();
     for slot in slots {
         match check(slot) {
-            // Finalized, as a live row at or below the root rests.
+            // Finalized, where a live row below the root ends.
             Check::Found => verdicts.push((slot, SlotLevel::Finalized)),
             Check::NotFound => verdicts.push((slot, SlotLevel::Skipped)),
             Check::Future => waiting.push(slot),
@@ -2821,34 +2818,6 @@ mod tests {
         solana_signer::Signer,
         std::net::SocketAddr,
     };
-
-    #[test]
-    fn test_level_reads_the_thresholds_most_settled_first() {
-        assert_eq!(classify_slot(80, 100, 110, 90), SlotLevel::Finalized);
-        assert_eq!(classify_slot(95, 100, 110, 90), SlotLevel::Rooted);
-        assert_eq!(
-            classify_slot(105, 100, 110, 90),
-            SlotLevel::OptimisticallyConfirmed
-        );
-        assert_eq!(classify_slot(120, 100, 110, 90), SlotLevel::Completed);
-    }
-
-    #[test]
-    fn test_rooted_slot_not_demoted_by_lagging_confirmed() {
-        // During startup the commitment cache trails the root bank, so `confirmed`
-        // can sit below a rooted slot.
-        assert_eq!(classify_slot(100, 100, 50, 0), SlotLevel::Rooted);
-    }
-
-    #[test]
-    fn test_the_boundaries_are_inclusive() {
-        assert_eq!(classify_slot(90, 100, 110, 90), SlotLevel::Finalized);
-        assert_eq!(classify_slot(100, 100, 110, 90), SlotLevel::Rooted);
-        assert_eq!(
-            classify_slot(110, 100, 110, 90),
-            SlotLevel::OptimisticallyConfirmed
-        );
-    }
 
     fn identity(seed: u8) -> Pubkey {
         Pubkey::new_from_array([seed; 32])
@@ -4525,7 +4494,7 @@ mod tests {
         }
         let root_bank = harness.bank_forks.read().unwrap().root_bank();
         let settled: Vec<(Slot, SlotLevel)> = collector
-            .settle_incomplete(&root_bank)
+            .settle_slots(&root_bank)
             .iter()
             .map(|entry| (entry.slot, entry.level))
             .collect();
@@ -4533,7 +4502,44 @@ mod tests {
             settled,
             [(2, SlotLevel::Finalized), (3, SlotLevel::Skipped)]
         );
-        assert!(collector.settle_incomplete(&root_bank).is_empty());
+        assert!(collector.settle_slots(&root_bank).is_empty());
+    }
+
+    #[test]
+    fn test_a_replayed_block_the_chain_dropped_is_skipped() {
+        let harness = fixture();
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        let mut collector = harness.notified_collector(receiver);
+        let kept = harness.advance_with_failures(2, 1);
+        let dropped = harness.fork_with_failures(kept.clone(), 3, 1);
+        let next = harness.fork_with_failures(kept.clone(), 4, 1);
+        for bank in [&kept, &dropped, &next] {
+            sender
+                .send((BankNotification::Frozen(bank.clone()), None))
+                .unwrap();
+        }
+        collector.tick();
+        let level = |slot: Slot| {
+            let history = harness.history.read().unwrap();
+            let row = history.get(slot).unwrap();
+            (row.level, row.flags & crate::history::HAS_BLOCK != 0)
+        };
+        assert_eq!(level(3), (SlotLevel::Completed as u8, true));
+
+        harness.bank_forks.write().unwrap().set_root(4, None, None);
+        harness.ctx.blockstore.set_roots([2, 4].iter()).unwrap();
+        collector.tick();
+        assert_eq!(level(2), (SlotLevel::Rooted as u8, true));
+        assert_eq!(level(3), (SlotLevel::Skipped as u8, false));
+        assert_eq!(level(4), (SlotLevel::Rooted as u8, true));
+
+        // Told again of the dropped block, it stays out.
+        sender
+            .send((BankNotification::Frozen(dropped), None))
+            .unwrap();
+        collector.tick();
+        assert_eq!(level(3), (SlotLevel::Skipped as u8, false));
+        assert!(collector.slots.get(3).unwrap().block.is_none());
     }
 
     #[test]
@@ -4575,6 +4581,30 @@ mod tests {
         let level = |slot: Slot| history.get(slot).map(|row| row.level);
         assert_eq!(level(2), Some(SlotLevel::Finalized as u8));
         assert_eq!(level(3), Some(SlotLevel::Skipped as u8));
+        assert!(collector.unsettled.is_empty());
+    }
+
+    #[test]
+    fn test_a_slot_only_a_later_footer_names_is_settled() {
+        let harness = fixture();
+        harness.advance_to(2);
+        harness.advance_to(4);
+        harness.bank_forks.write().unwrap().set_root(4, None, None);
+        let mut collector = harness.collector();
+        collector
+            .slots
+            .update(4, |entry| entry.level = SlotLevel::Completed);
+        collector.record_readings(vec![crate::certs::FooterReading {
+            slot: 4,
+            notarized: Some((2, 9_000)),
+            fast: Some(true),
+        }]);
+        // The ring has 4 and settles it.
+        assert_eq!(collector.unsettled, [2]);
+        let root_bank = harness.bank_forks.read().unwrap().root_bank();
+        collector.settle_read_back(&root_bank);
+        let history = harness.history.read().unwrap();
+        assert_eq!(history.get(2).unwrap().level, SlotLevel::Finalized as u8);
         assert!(collector.unsettled.is_empty());
     }
 
