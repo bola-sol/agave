@@ -3,6 +3,7 @@ import {
   hostRequests,
   hostTrack,
   isDue,
+  sized,
   slotKeys,
   slotTrack,
   spanAt,
@@ -63,20 +64,26 @@ export function useExpanded(panel: Panel, window: ChartWindow): Expanded {
 
   useEffect(() => {
     const { host, slots, ranked } = panel;
-    const points = window.millis / window.step;
     let stale = false;
     let busy = false;
     let asked = false;
     let last: { to: number; at: number } | null = null;
+    // Sized once: the pace of slots wavers, and each new size would cut the chart into other steps.
+    let span: ChartWindow | null = null;
     setExpanded((was) => ({ ...was, moving: was.drawn !== null }));
 
     const read = async (): Promise<void> => {
       const offset = live.getClockOffset();
       const tip = live.get("summary", "completed_slot");
       if (busy || offset === null || tip === undefined || live.getConnection() !== "open") return;
+      const pace = live.get("summary", "observed_slot_duration_nanos") ?? live.get("summary", "estimated_slot_duration_nanos");
+      if (pace === undefined) return;
       const at = Date.now();
-      const { from, to } = spanAt(window, shown.now() - offset);
-      if (!isDue(last, to, at, shown.isLive(), window.step)) return;
+      span ??= sized(window, pace);
+      const { step } = span;
+      const points = span.millis / step;
+      const { from, to } = spanAt(span, shown.now() - offset);
+      if (!isDue(last, to, at, shown.isLive(), step)) return;
       busy = true;
       asked = true;
       const [hostAnswer, slotAnswer] = await Promise.all([
@@ -91,6 +98,7 @@ export function useExpanded(panel: Panel, window: ChartWindow): Expanded {
             to,
             points,
             top: ranked?.count ?? 0,
+            identity: live.get("summary", "identity_key"),
           }),
         ),
       ]);
@@ -106,7 +114,7 @@ export function useExpanded(panel: Panel, window: ChartWindow): Expanded {
               drawn: {
                 from,
                 to,
-                step: window.step,
+                step,
                 tracks: [
                   ...host.map((figure) => (isAnswer(hostAnswer) ? hostTrack(hostAnswer, figure) : null)),
                   ...slots.map((figure) => (isAnswer(slotAnswer) ? slotTrack(slotAnswer, figure) : null)),

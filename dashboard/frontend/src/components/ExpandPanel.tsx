@@ -13,23 +13,24 @@ import {
 } from "react";
 import { bars, paths } from "../chart";
 import {
-  listed,
+  labelledSteps,
   panelOf,
   reach,
   reachOfBars,
   reachOfLine,
+  shareText,
   skippedText,
   stepAt,
   valueText,
   type ChartWindow,
   type Expandable,
   type Figure,
-  type Listed,
   type Panel,
   type Track,
 } from "../expand";
 import { clockTime, count, dayText } from "../format";
 import { openAddress, plainClick, slotAddress } from "../route";
+import type { SkippedTurn, SkipReport, TopBlock } from "../types";
 import { useExpanded, type Drawn } from "../useExpand";
 import { useRequests, useRewind, useStoreInstance, useStoreValue } from "../useStore";
 import { WriterName } from "./WriterName";
@@ -92,7 +93,7 @@ export const ExpandPanel = memo(function ExpandPanel({
   const node = useRef<HTMLDialogElement>(null);
   const pressedOutside = useRef(false);
   const rewind = useRewind();
-  useLastEpochsLeaders(drawn);
+  useLeaders(drawn);
 
   useLayoutEffect(() => {
     const dialog = node.current;
@@ -124,7 +125,7 @@ export const ExpandPanel = memo(function ExpandPanel({
     setChosen(next);
     setPick(null);
   };
-  const list = drawn !== null && typeof drawn.slots === "object" ? listed(panel, drawn.slots) : null;
+  const answer = drawn !== null && typeof drawn.slots === "object" ? drawn.slots : null;
   const shown = pick && drawn && pick.time >= drawn.from && pick.time < drawn.to ? pick : null;
 
   return (
@@ -181,6 +182,7 @@ export const ExpandPanel = memo(function ExpandPanel({
                     pick={shown?.time ?? null}
                     onPick={setPick}
                     first={index === 0}
+                    ours={figure.key === "skipped" ? answer?.skips?.own.steps : undefined}
                   />
                 ) : (
                   <EmptyRow key={figure.key} figure={figure} answer={index < host.length ? drawn.host : drawn.slots} />
@@ -192,12 +194,13 @@ export const ExpandPanel = memo(function ExpandPanel({
                 <span>{whenText(drawn.to)}</span>
               </div>
             </div>
-            {ranked && list !== null && list.rows.length > 0 && (
+            {panel.skips && answer?.skips && <Skips skips={answer.skips} onPick={setPick} />}
+            {ranked && answer !== null && answer.top.length > 0 && (
               <Ranked
                 heading={ranked.heading}
                 figures={ranked.figures}
-                keys={list.keys}
-                blocks={list.rows}
+                keys={answer.series.map(({ key }) => key)}
+                blocks={answer.top}
                 onPick={setPick}
               />
             )}
@@ -214,25 +217,29 @@ export const ExpandPanel = memo(function ExpandPanel({
   );
 });
 
-/** Asks for the previous epoch's schedule where the window reaches into it, and draws again once a
- *  schedule or a name lands. */
-function useLastEpochsLeaders(drawn: Drawn | null): void {
+/** Asks for the names of leaders outside the peer table, and for the previous epoch's schedule where
+ *  the window reaches into it, and draws again once either lands. */
+function useLeaders(drawn: Drawn | null): void {
   const live = useRequests();
   useStoreValue((store) => store.getLeaderRevision());
   const epoch = live.get("epoch", "new");
   const oldest = drawn !== null && typeof drawn.slots === "object" ? drawn.slots.first_slot.find((slot) => slot !== null) : null;
   const before = epoch !== undefined && oldest != null && oldest < epoch.start_slot ? epoch.epoch - 1 : null;
   useEffect(() => {
+    void live.loadDisplays().catch(() => undefined);
+  }, [live]);
+  useEffect(() => {
     // Without an answer the leaders stay unnamed.
     if (before !== null) live.loadEpoch(before).catch(() => undefined);
   }, [live, before]);
 }
 
-/** Said where a window reaches back past what is held. */
+/** Said where a window reaches back past what is held by over a thirtieth of its length, more than an
+ *  epoch's varies with the pace of slots. */
 function beginsText(what: string, answer: Drawn["host"], drawn: Drawn): string {
   if (answer === null || typeof answer === "string" || answer.held_from === null) return "";
   if (answer.held_from >= drawn.to) return ` ${what} begin after this window, at ${whenText(answer.held_from)}.`;
-  return answer.held_from > drawn.from + drawn.step ? ` ${what} begin at ${whenText(answer.held_from)}.` : "";
+  return answer.held_from > drawn.from + (drawn.to - drawn.from) / 30 ? ` ${what} begin at ${whenText(answer.held_from)}.` : "";
 }
 
 function whenText(millis: number): string {
@@ -244,17 +251,17 @@ function whenText(millis: number): string {
 const latestOf = (values: readonly (number | null)[]): number | null =>
   values.reduce<number | null>((held, value) => value ?? held, null);
 
-/** The slot a moment stands for: the block it was picked by, its step's highest by the ranking
- *  figure, or the one begun by then. `highest` where that is its step's highest. */
-function slotOf(ranked: Panel["ranked"], drawn: Drawn, pick: Pick): { slot: number | null; highest: boolean } {
+/** The slot a moment stands for: the one it was picked by, the one its step is known by, or the
+ *  one begun by then. `known` where it is the second. */
+function slotOf(here: Panel["here"], drawn: Drawn, pick: Pick): { slot: number | null; known: boolean } {
   const picked = pick.slot ?? null;
-  if (typeof drawn.slots === "string") return { slot: picked, highest: false };
+  if (typeof drawn.slots === "string") return { slot: picked, known: false };
   const { from, step_ms, first_slot, series } = drawn.slots;
   const index = stepAt(from, step_ms, first_slot.length, pick.time);
-  if (index === null) return { slot: picked, highest: false };
-  const highest = ranked ? (series[0]?.max_slot[index] ?? null) : null;
-  const slot = picked ?? highest ?? latestOf(first_slot.slice(0, index + 1));
-  return { slot, highest: slot !== null && slot === highest };
+  if (index === null) return { slot: picked, known: false };
+  const known = here === null ? null : (series[0]?.max_slot[index] ?? null);
+  const slot = picked ?? known ?? latestOf(first_slot.slice(0, index + 1));
+  return { slot, known: slot !== null && slot === known };
 }
 
 /** The moment picked and where to go from it, in a height of its own so the charts do not move. */
@@ -277,7 +284,7 @@ function Moment({
   if (pick === null) {
     return <p className="expand-moment is-hint">Point at a chart to read every one at that moment; click to hold it.</p>;
   }
-  const { slot, highest } = slotOf(panel.ranked, drawn, pick);
+  const { slot, known } = slotOf(panel.here, drawn, pick);
   const leader = slot === null ? null : store.leaderOf(slot, false);
   const at = pick.time + (live.getClockOffset() ?? 0);
   const earliest = rewind.earliest();
@@ -286,7 +293,7 @@ function Moment({
       <b>{whenText(pick.time)}</b>
       {slot !== null && (
         <span className="expand-moment-slot">
-          {highest && panel.ranked?.here}slot {count(slot)}
+          {known && panel.here}slot {count(slot)}
         </span>
       )}
       {leader?.key && (
@@ -352,6 +359,9 @@ function EmptyRow({ figure, answer }: { figure: Figure; answer: Drawn["host"] })
 const WIDTH = 1000;
 const HEIGHT = 80;
 
+/** Where the step's middle is along the chart, from 0 to 1. */
+const stepCentre = (step: number, track: Track): number => (step + 0.5) / track.mean.length;
+
 const TrackRow = memo(function TrackRow({
   figure,
   track,
@@ -360,6 +370,7 @@ const TrackRow = memo(function TrackRow({
   pick,
   onPick,
   first,
+  ours,
 }: {
   figure: Figure;
   track: Track;
@@ -368,6 +379,8 @@ const TrackRow = memo(function TrackRow({
   pick: number | null;
   onPick: OnPick;
   first: boolean;
+  /** The steps holding a skip of ours. */
+  ours?: readonly number[];
 }): ReactElement {
   const index = pick === null ? null : stepAt(track.from, track.step, track.mean.length, pick);
   const mean = index === null ? null : track.mean[index];
@@ -425,7 +438,7 @@ const TrackRow = memo(function TrackRow({
           <i>{pick === null ? "latest" : high === null ? "" : `to ${say(high)}`}</i>
         </span>
         <span className="expand-sub">
-          {figure.bars ? `${say(track.mean.reduce<number>((sum, value) => sum + (value ?? 0), 0))} in all` : `mean ${say(track.average)}`} ·{" "}
+          mean {say(track.average)} ·{" "}
           <button type="button" onClick={() => onPick({ time: track.peak.time, held: true, slot: track.peak.slot ?? undefined })}>
             highest {say(track.peak.value)}
           </button>
@@ -453,12 +466,25 @@ const TrackRow = memo(function TrackRow({
       >
         <span className="expand-tick is-top">{say(drawn.top)}</span>
         <span className="expand-tick is-base">0</span>
+        {ours && ours.length > 0 && (
+          <span className="expand-ours" aria-hidden="true">
+            {labelledSteps(ours, track.mean.length).map((step) => (
+              <i key={step} style={{ left: `clamp(16px, ${(stepCentre(step, track) * 100).toFixed(2)}%, calc(100% - 16px))` }}>
+                yours
+              </i>
+            ))}
+          </span>
+        )}
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">
           <line className="chart-grid" x1={0} x2={WIDTH} y1={0.5} y2={0.5} />
           <line className="chart-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
           {drawn.area !== null && <path className="chart-area" d={drawn.area} />}
           {drawn.line !== null && <path className="chart-line" d={drawn.line} />}
           {drawn.bars !== null && <path className="expand-bars" d={drawn.bars} />}
+          {ours?.map((step) => {
+            const at = stepCentre(step, track) * WIDTH;
+            return <line key={step} className="expand-own" x1={at} x2={at} y1={0} y2={HEIGHT} />;
+          })}
           {x !== null && <line className="chart-cross" x1={x} x2={x} y1={0} y2={HEIGHT} />}
           {x !== null && !first && <line className="chart-cross expand-cross-gap" x1={x} x2={x} y1={-14} y2={0} />}
         </svg>
@@ -483,7 +509,7 @@ function Ranked({
   heading: string;
   figures: readonly Figure[];
   keys: readonly string[];
-  blocks: readonly Listed[];
+  blocks: readonly TopBlock[];
   onPick: OnPick;
 }): ReactElement {
   const store = useStoreInstance();
@@ -515,13 +541,13 @@ function Ranked({
 function RankedRow({
   figures,
   keys,
-  block: { slot, at, turn, values },
+  block: { slot, at, values },
   leader,
   onPick,
 }: {
   figures: readonly Figure[];
   keys: readonly string[];
-  block: Listed;
+  block: TopBlock;
   leader: { key: string | null; name: string | null };
   onPick: OnPick;
 }): ReactElement {
@@ -534,13 +560,7 @@ function RankedRow({
         const value = values[keys.indexOf(figure.key)] ?? null;
         return (
           <span key={figure.key} data-label={figure.column ?? figure.label}>
-            {figure.circles && turn ? (
-              <TurnCircles turn={turn} />
-            ) : value === null ? (
-              "—"
-            ) : (
-              `${valueText(figure, value * figure.scale)}${figure.suffix ?? ""}`
-            )}
+            {value === null ? "—" : `${valueText(figure, value * figure.scale)}${figure.suffix ?? ""}`}
           </span>
         );
       })}
@@ -548,8 +568,80 @@ function RankedRow({
   );
 }
 
+/** Our own skipped turns, then the leaders who skipped most while they were making blocks. */
+function Skips({ skips: { slots, own, leaders, down }, onPick }: { skips: SkipReport; onPick: OnPick }): ReactElement {
+  const store = useStoreInstance();
+  return (
+    <>
+      <div className="expand-ranked">
+        <h3>Your skipped turns</h3>
+        {own.listed.map((turn) => (
+          <OwnTurn key={turn.slot} turn={turn} onPick={onPick} />
+        ))}
+        {own.skipped === 0 && <p className="skip-none">{noneText(own.turns)}</p>}
+        {own.skipped > own.listed.length && (
+          <p className="skip-none">
+            The latest {own.listed.length} of {count(own.skipped)}.
+          </p>
+        )}
+      </div>
+      <div className="expand-ranked">
+        <h3>Active leaders who skipped most</h3>
+        {leaders.length === 0 && <p className="skip-none">None in this window.</p>}
+        {(leaders.length > 0 || down.leaders > 0) && (
+          <div className="skip-row is-head">
+            <span>Leader</span>
+            <span>Turns skipped</span>
+            <span>Share of skips</span>
+          </div>
+        )}
+        {leaders.map(({ identity, skipped, turns, slots: part }) => (
+          <div key={identity} className="skip-row">
+            <span className="expand-leader">
+              <WriterName name={store.nameOf(identity)} identity={identity} />
+            </span>
+            <span>
+              {count(skipped)} of {count(turns)}
+            </span>
+            <span>{shareText(part, slots)}</span>
+          </div>
+        ))}
+        {down.leaders > 0 && (
+          <div className="skip-row is-down">
+            <span>
+              {count(down.leaders)} {down.leaders === 1 ? "leader" : "leaders"} while down
+            </span>
+            <span>
+              {count(down.turns)} of {count(down.turns)}
+            </span>
+            <span>{shareText(down.slots, slots)}</span>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function noneText(turns: number): string {
+  if (turns === 0) return "You had no turns in this window.";
+  return turns === 1 ? "Your one turn in this window was not skipped." : `None of your ${count(turns)} turns in this window.`;
+}
+
+function OwnTurn({ turn: { slot, at, turn, gap_ms }, onPick }: { turn: SkippedTurn; onPick: OnPick }): ReactElement {
+  return (
+    <button type="button" className="skip-row is-own" onClick={() => onPick({ time: at, held: true, slot })}>
+      <span>{count(slot)}</span>
+      <span>{whenText(at)}</span>
+      <span>
+        <TurnCircles turn={turn} />
+      </span>
+      {gap_ms !== null && <span>{count(gap_ms)} ms without a block</span>}
+    </button>
+  );
+}
+
 /** A circle for each slot of a turn, in order. */
-function TurnCircles({ turn }: { turn: NonNullable<Listed["turn"]> }): ReactElement {
+function TurnCircles({ turn }: { turn: SkippedTurn["turn"] }): ReactElement {
   const text = skippedText(turn);
   return (
     <span className="turn-circles" role="img" aria-label={text} title={text}>

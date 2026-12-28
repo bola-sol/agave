@@ -917,9 +917,11 @@ async fn answer_chart(id: Option<u64>, params: Option<ChartParams>, handles: &Ha
     let Ok(_permit) = SEARCHES.acquire().await else {
         return encode_with_id("slot", "chart", id, &());
     };
-    let history = handles.history.clone();
+    let (history, epochs) = (handles.history.clone(), handles.epochs.clone());
     match spawn_blocking(move || {
-        chart(&history, &params).map(|chart| encode_with_id("slot", "chart", id, &chart))
+        // Held for the scan, as a search holds it.
+        let epochs = epochs.read().ok()?;
+        chart(&history, &epochs, &params).map(|chart| encode_with_id("slot", "chart", id, &chart))
     })
     .await
     {
@@ -1762,9 +1764,10 @@ mod tests {
         let reply = ask(r#"{"series":["replay"],"before":9,"from":1,"to":3,"points":2}"#).await;
         assert!(reply.contains(r#""id":31"#), "{reply}");
         assert!(reply.contains(r#""mean":[null,null]"#), "{reply}");
+        assert!(reply.contains(r#""skips":null"#), "{reply}");
         let reply = ask(r#"{"series":["skipped"],"before":9,"from":1,"to":3,"points":2}"#).await;
         assert!(reply.contains(r#""key":"skipped""#), "{reply}");
-        assert!(reply.contains(r#""skipped_turns":[]"#), "{reply}");
+        assert!(reply.contains(r#""skips":{"slots":0"#), "{reply}");
         for params in [
             r#"{"series":["swap"],"before":9,"from":1,"to":3,"points":2}"#,
             r#"{"series":[],"before":9,"from":1,"to":3,"points":2}"#,
