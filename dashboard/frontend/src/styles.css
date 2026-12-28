@@ -13750,9 +13750,8 @@ body {
 
 .expand-tick {
   position: absolute;
-  left: 0;
-  width: 38px;
-  text-align: right;
+  right: calc(100% - 38px);
+  white-space: nowrap;
   font-size: 11px;
   line-height: 12px;
   color: var(--text-dim);
