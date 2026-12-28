@@ -33,6 +33,7 @@ describe("readRoute", () => {
   it("reads the panel shown expanded, on the Overview alone", () => {
     expect(readRoute("/?expand=replay")).toEqual({ ...HOME, expand: "replay" });
     expect(routeAddress({ ...HOME, expand: "network" })).toBe("/?expand=network");
+    expect(readRoute("/?expand=transactions").expand).toBe("transactions");
     expect(readRoute("/?expand=caches").expand).toBeNull();
     expect(readRoute("/gossip?expand=replay").expand).toBeNull();
     expect(routeAddress(HOME)).toBe("/");

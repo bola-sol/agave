@@ -15,6 +15,7 @@ import { useNarrow } from "../narrow";
 import { RENDER_LAG_MS, useChartEdge, windowed } from "../useNow";
 import { useStore } from "../useStore";
 import { Card, Explain, Meter, Stat } from "./primitives";
+import { ExpandButton } from "./ExpandPanel";
 import { TpsMatrix } from "./TpsMatrix";
 
 export function EpochCard({
@@ -383,7 +384,7 @@ export function ClusterCard(): ReactElement {
   );
 }
 
-export function TransactionsCard(): ReactElement {
+export function TransactionsCard({ onExpand }: { onExpand: () => void }): ReactElement {
   const store = useStore();
   const alpenglow = useAlpenglow();
   const samples = store.getTps();
@@ -425,7 +426,16 @@ export function TransactionsCard(): ReactElement {
   );
 
   return (
-    <Card title="Transactions" aside="last 60s" className="transactions-body">
+    <Card
+      title="Transactions"
+      aside={
+        <>
+          last 60s
+          <ExpandButton title="Transactions" onExpand={onExpand} />
+        </>
+      }
+      className="transactions-body"
+    >
       <div className="tps-readout">
         <div className="tps-total">
           <div className="tps-total-value">{decimal(tps?.total)}</div>

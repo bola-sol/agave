@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXPANDABLE, hostRequests, hostTrack, isDue, PANELS, reach, slotTrack, spanAt, stepAt, type Track } from "./expand";
+import { EXPANDABLE, hostRequests, hostTrack, isDue, panelOf, PANELS, reach, reachOfLine, slotKeys, slotTrack, spanAt, stepAt, valueText, type Track } from "./expand";
 import type { HostRange, SlotChart } from "./types";
 
 const MOST_POINTS = 240;
@@ -45,21 +45,62 @@ const track = (mean: (number | null)[], high: (number | null)[]): Track => ({
   high,
   highSlot: null,
   average: 0,
-  peak: { value: Math.max(...high.map((value) => value ?? 0)), time: 0 },
+  peak: { value: Math.max(...high.map((value) => value ?? 0)), time: 0, slot: null },
 });
 
 describe("PANELS", () => {
   it("asks for whole steps, no more than a reply holds", () => {
     for (const panel of EXPANDABLE) {
-      const { windows, opens, host, slots } = PANELS[panel];
+      const { windows, opens, host } = PANELS[panel];
       expect(windows).toContain(opens);
-      expect(slots.length).toBeLessThanOrEqual(5);
       for (const { millis, step } of windows) {
         expect(millis % step).toBe(0);
         expect(millis / step).toBeLessThanOrEqual(MOST_POINTS);
         if (host.length > 0) expect(step % 10_000).toBe(0);
       }
     }
+  });
+});
+
+describe("panelOf", () => {
+  it("asks for five block figures at most, each once and the ranking one first", () => {
+    for (const name of EXPANDABLE) {
+      const panel = panelOf(name, true);
+      const keys = slotKeys(panel);
+      expect(keys.length).toBeLessThanOrEqual(5);
+      expect(new Set(keys).size).toBe(keys.length);
+      if (panel.ranked) expect(keys[0]).toBe(panel.ranked.figures[0].key);
+    }
+    expect(slotKeys(panelOf("transactions", true))).toEqual(["transactions", "failed", "fees", "tips", "compute"]);
+  });
+
+  it("leaves tips out where the validator does not know the tip accounts", () => {
+    const panel = panelOf("transactions", false);
+    expect(slotKeys(panel)).toEqual(["transactions", "failed", "fees", "compute"]);
+    expect(panel.slots.map(({ key }) => key)).toEqual(["compute", "fees"]);
+    // The same object each time, as another one reads the history again.
+    expect(panelOf("transactions", false)).toBe(panel);
+    expect(panelOf("replay", false)).toBe(PANELS.replay);
+  });
+
+  it("gives each chart of a panel a colour of its own", () => {
+    for (const name of EXPANDABLE) {
+      const tones = [...PANELS[name].host, ...PANELS[name].slots].map(({ tone }) => tone);
+      expect(new Set(tones).size).toBe(tones.length);
+    }
+  });
+});
+
+describe("valueText", () => {
+  it("keeps three figures of a small sum of SOL, and prints the rest as the charts do", () => {
+    const [compute, fees] = PANELS.transactions.slots;
+    expect([0.000161612, 0.0123456, 0, 7.824117].map((value) => valueText(fees, value))).toEqual([
+      "0.000162",
+      "0.0123",
+      "0",
+      "7.82",
+    ]);
+    expect(valueText(compute, 0.0001)).toBe("0");
   });
 });
 
@@ -80,7 +121,7 @@ describe("slotTrack", () => {
       high: [32, 5, null],
       highSlot: [6, 9, null],
       average: 7,
-      peak: { value: 32, time: 10_400 },
+      peak: { value: 32, time: 10_400, slot: 6 },
     });
   });
 
@@ -107,21 +148,29 @@ describe("hostTrack", () => {
 
 describe("reach", () => {
   it("keeps the highest reading on the chart where it leaves the line room", () => {
-    expect(reach(track([10, 12], [20, 30]))).toEqual({ top: 50, cut: false });
+    expect(reach(track([10, 12], [20, 30]))).toEqual({ top: 50, cut: null });
   });
 
   it("cuts a lone reading that would flatten the line", () => {
     const mean = Array<number>(20).fill(10);
-    expect(reach(track(mean, [...Array<number>(19).fill(15), 900]))).toEqual({ top: 50, cut: true });
+    expect(reach(track(mean, [...Array<number>(19).fill(15), 900]))).toEqual({ top: 50, cut: 900 });
   });
 
   it("does not cut where nearly every step reads zero", () => {
-    expect(reach(track([0, 0], [0, 0]))).toEqual({ top: 1, cut: false });
+    expect(reach(track([0, 0], [0, 0]))).toEqual({ top: 1, cut: null });
   });
 
   it("does not cut a reading the rounded axis reaches", () => {
     const mean = [...Array<number>(19).fill(5), 23.7];
-    expect(reach(track(mean, [...Array<number>(19).fill(6), 99.2]))).toEqual({ top: 100, cut: false });
+    expect(reach(track(mean, [...Array<number>(19).fill(6), 99.2]))).toEqual({ top: 100, cut: null });
+  });
+});
+
+describe("reachOfLine", () => {
+  it("follows the average whatever one block paid, and cuts an average that would flatten the rest", () => {
+    expect(reachOfLine(track([4, 5], [80, 7800]))).toEqual({ top: 5, cut: null });
+    const mean = [...Array<number>(19).fill(5), 90];
+    expect(reachOfLine(track(mean, mean))).toEqual({ top: 10, cut: 90 });
   });
 });
 

@@ -1,5 +1,15 @@
 import { useEffect, useState } from "react";
-import { hostRequests, hostTrack, isDue, PANELS, slotTrack, spanAt, type Expandable, type ChartWindow, type Track } from "./expand";
+import {
+  hostRequests,
+  hostTrack,
+  isDue,
+  slotKeys,
+  slotTrack,
+  spanAt,
+  type ChartWindow,
+  type Panel,
+  type Track,
+} from "./expand";
 import type { HostRange, SlotChart } from "./types";
 import { useRequests, useRewindGeneration, useStoreInstance } from "./useStore";
 
@@ -43,15 +53,16 @@ function joined(answers: readonly Answer<HostRange>[]): Answer<HostRange> | null
 
 const isAnswer = <T extends object>(answer: Answer<T> | null): answer is T => typeof answer === "object" && answer !== null;
 
-/** What a panel's expanded view draws, up to the moment the page shows, kept up while it is open. */
-export function useExpanded(panel: Expandable, window: ChartWindow): Expanded {
+/** What a panel's expanded view draws, up to the moment the page shows, kept up while it is open.
+ *  Reads again for another `panel` object, so it should be one of the module's own. */
+export function useExpanded(panel: Panel, window: ChartWindow): Expanded {
   const live = useRequests();
   const shown = useStoreInstance();
   const generation = useRewindGeneration();
   const [expanded, setExpanded] = useState<Expanded>({ drawn: null, moving: false });
 
   useEffect(() => {
-    const { host, slots, top } = PANELS[panel];
+    const { host, slots, ranked } = panel;
     const points = window.millis / window.step;
     let stale = false;
     let busy = false;
@@ -73,7 +84,14 @@ export function useExpanded(panel: Expandable, window: ChartWindow): Expanded {
           hostRequests(host).map((series) => answered(live.request("host.range", { series, from, to, points }))),
         ).then(joined),
         answered(
-          live.request("slot.chart", { series: slots.map(({ key }) => key), before: tip + 1, from, to, points, top }),
+          live.request("slot.chart", {
+            series: slotKeys(panel),
+            before: tip + 1,
+            from,
+            to,
+            points,
+            top: ranked?.count ?? 0,
+          }),
         ),
       ]);
       busy = false;

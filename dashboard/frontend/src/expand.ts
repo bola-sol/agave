@@ -1,11 +1,11 @@
 /** The expanded view of a panel: its figures over a window, a chart each on one time axis. */
 
-import { ceiling } from "./chart";
+import { ceiling, figure as amount } from "./chart";
 import type { HostRange, SlotChart } from "./types";
 
-export type Expandable = "replay" | "network" | "machine";
+export type Expandable = "replay" | "network" | "machine" | "transactions";
 
-export const EXPANDABLE: readonly Expandable[] = ["replay", "network", "machine"];
+export const EXPANDABLE: readonly Expandable[] = ["replay", "network", "machine", "transactions"];
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -26,12 +26,26 @@ export interface Figure {
   /** From the server's unit to the one shown. */
   scale: number;
   /** As the rest of the dashboard colours it, where it does. */
-  tone: "good" | "sky" | "apricot" | "lavender" | "rose";
+  tone: "good" | "sky" | "apricot" | "lavender" | "rose" | "bad";
+  /** A sum of SOL, far below one but for the odd block that pays hundreds of times the rest: shown to
+   *  three figures, and drawn as the average alone, which the highest blocks would flatten. */
+  sol?: boolean;
+  /** Its heading in the list of blocks, where the label alone would lack its unit. */
+  column?: string;
   /** What follows the figure where its unit is not beside it. */
   suffix?: string;
 }
 
-interface Panel {
+/** The blocks listed, highest first by the first of `figures`, which also picks each step's block. */
+interface Ranked {
+  count: number;
+  heading: string;
+  /** Said before the slot of a step's highest block. */
+  here: string;
+  figures: readonly Figure[];
+}
+
+export interface Panel {
   title: string;
   windows: readonly ChartWindow[];
   /** The window it opens on. */
@@ -40,19 +54,21 @@ interface Panel {
   host: readonly Figure[];
   /** Read from the blocks'. */
   slots: readonly Figure[];
-  /** Blocks listed, longest first by the first of `slots`. */
-  top: number;
+  ranked: Ranked | null;
+  /** Said under the charts, after what the line and the shade are. */
+  note?: string;
 }
 
 /** As the network card counts them. */
 const PER_MIB = 1 / 2 ** 20;
 const PER_GIB = 1 / 2 ** 30;
+const PER_SOL = 1 / 1e9;
 
 const HOUR_WINDOW: ChartWindow = { label: "1 hour", millis: HOUR, step: 20 * SECOND };
 const SIX_HOURS: ChartWindow = { label: "6 hours", millis: 6 * HOUR, step: 2 * MINUTE };
 const REPLAY_QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 5 * SECOND };
 const HOST_QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 10 * SECOND };
-/** All the server holds of the machine's readings. */
+/** All the server holds of the once-a-second readings. */
 const TWO_DAYS: ChartWindow = { label: "2 days", millis: 48 * HOUR, step: 12 * MINUTE };
 
 const REPLAY_TIME: Figure = {
@@ -64,19 +80,54 @@ const REPLAY_TIME: Figure = {
   suffix: " ms",
 };
 
+const COMPUTE: Figure = {
+  key: "compute",
+  label: "Compute",
+  unit: "million CU a block",
+  scale: 1 / 1_000_000,
+  tone: "lavender",
+  suffix: "M",
+};
+
+const REPLAY_FIGURES: readonly Figure[] = [
+  REPLAY_TIME,
+  { key: "fill", label: "Time to full", unit: "ms a block", scale: 1, tone: "apricot", suffix: " ms" },
+  COMPUTE,
+  { key: "transactions", label: "Transactions", unit: "a block", scale: 1, tone: "rose" },
+];
+
+const FEES: Figure = {
+  key: "fees",
+  label: "Fees",
+  unit: "SOL a block",
+  scale: PER_SOL,
+  tone: "apricot",
+  sol: true,
+  column: "Fees, SOL",
+};
+const TIPS: Figure = {
+  key: "tips",
+  label: "Tips",
+  unit: "SOL a block",
+  scale: PER_SOL,
+  tone: "rose",
+  sol: true,
+  column: "Tips, SOL",
+};
+
 export const PANELS: Record<Expandable, Panel> = {
   replay: {
     title: "Replay over time",
     windows: [{ label: "5 min", millis: 5 * MINUTE, step: 2 * SECOND }, REPLAY_QUARTER, HOUR_WINDOW, SIX_HOURS],
     opens: REPLAY_QUARTER,
     host: [],
-    slots: [
-      REPLAY_TIME,
-      { key: "fill", label: "Time to full", unit: "ms a block", scale: 1, tone: "apricot", suffix: " ms" },
-      { key: "compute", label: "Compute", unit: "million CU a block", scale: 1 / 1_000_000, tone: "lavender", suffix: "M" },
-      { key: "transactions", label: "Transactions", unit: "a block", scale: 1, tone: "rose" },
-    ],
-    top: 5,
+    slots: REPLAY_FIGURES,
+    ranked: {
+      count: 5,
+      heading: "Slowest blocks in this window",
+      here: "slowest here: ",
+      figures: REPLAY_FIGURES,
+    },
   },
   network: {
     title: "Host network over time",
@@ -88,7 +139,7 @@ export const PANELS: Record<Expandable, Panel> = {
       { key: "udp_drops", label: "Dropped packets", unit: "a second", scale: 1, tone: "lavender" },
     ],
     slots: [{ key: "repaired", label: "Repaired shreds", unit: "a block", scale: 1, tone: "rose" }],
-    top: 0,
+    ranked: null,
   },
   machine: {
     title: "Machine over time",
@@ -101,9 +152,57 @@ export const PANELS: Record<Expandable, Panel> = {
       { key: "disk_used", label: "Fullest filesystem", unit: "% used", scale: 100, tone: "rose" },
     ],
     slots: [REPLAY_TIME],
-    top: 0,
+    ranked: null,
+  },
+  transactions: {
+    title: "Transactions over time",
+    windows: [HOST_QUARTER, HOUR_WINDOW, SIX_HOURS, TWO_DAYS],
+    opens: HOUR_WINDOW,
+    host: [
+      { key: "tps", label: "Transactions", unit: "a second", scale: 1, tone: "sky" },
+      { key: "failed_tps", label: "Failed", unit: "a second", scale: 1, tone: "bad" },
+    ],
+    slots: [COMPUTE, FEES, TIPS],
+    ranked: {
+      count: 5,
+      heading: "Busiest blocks in this window",
+      here: "busiest here: ",
+      figures: [
+        { key: "transactions", label: "Transactions", unit: "a block", scale: 1, tone: "sky" },
+        { key: "failed", label: "Failed", unit: "a block", scale: 1, tone: "bad" },
+        FEES,
+        TIPS,
+      ],
+    },
+    note: "Fees and tips: the average alone, tips before Jito's cut.",
   },
 };
+
+const untipped = (figures: readonly Figure[]): readonly Figure[] => figures.filter((figure) => figure !== TIPS);
+const { transactions: tipped } = PANELS;
+const UNTIPPED: Panel = {
+  ...tipped,
+  slots: untipped(tipped.slots),
+  ranked: tipped.ranked && { ...tipped.ranked, figures: untipped(tipped.ranked.figures) },
+  note: "Fees: the average alone.",
+};
+
+/** The panel as this validator can fill it: one that does not know the tip accounts has no tips to chart. */
+export function panelOf(key: Expandable, hasTips: boolean): Panel {
+  return key === "transactions" && !hasTips ? UNTIPPED : PANELS[key];
+}
+
+/** What `slot.chart` is asked for: the ranking figure first, then every other one shown, each once. */
+export function slotKeys({ ranked, slots }: Panel): string[] {
+  return [...new Set([...(ranked?.figures ?? []), ...slots].map(({ key }) => key))];
+}
+
+/** A value already in the figure's unit, as the charts and the list print it. */
+export function valueText({ sol }: Figure, value: number): string {
+  return sol && Math.abs(value) < 1
+    ? value.toLocaleString("en-US", { maximumSignificantDigits: 3 })
+    : amount(value);
+}
 
 /** One chart: each step's mean and its highest reading, in the unit shown. */
 export interface Track {
@@ -114,7 +213,8 @@ export interface Track {
   /** The slot of each step's highest, for a block's figure. */
   highSlot: (number | null)[] | null;
   average: number;
-  peak: { value: number; time: number };
+  /** `slot` for a block's figure alone. */
+  peak: { value: number; time: number; slot: number | null };
 }
 
 const scaled = (values: readonly (number | null)[], scale: number): (number | null)[] =>
@@ -131,7 +231,7 @@ export function slotTrack(chart: SlotChart, figure: Figure): Track | null {
     high: scaled(held.max, figure.scale),
     highSlot: held.max_slot,
     average: held.average * figure.scale,
-    peak: { value: held.peak.value * figure.scale, time: held.peak.at },
+    peak: { value: held.peak.value * figure.scale, time: held.peak.at, slot: held.peak.slot },
   };
 }
 
@@ -143,11 +243,11 @@ export function hostTrack(range: HostRange, figure: Figure): Track | null {
   const high = scaled(held.max, figure.scale);
   const real = mean.filter((value) => value !== null);
   if (real.length === 0) return null;
-  let peak = { value: -Infinity, time: range.from };
+  let peak: Track["peak"] = { value: -Infinity, time: range.from, slot: null };
   high.forEach((value, index) => {
     // The step's middle, as its start can be the step before once the window moves on.
     if (value !== null && value > peak.value) {
-      peak = { value, time: range.from + (index + 0.5) * range.step_ms };
+      peak = { value, time: range.from + (index + 0.5) * range.step_ms, slot: null };
     }
   });
   return {
@@ -176,14 +276,28 @@ export function hostRequests(figures: readonly Figure[]): string[][] {
 const MEAN_REACH = 4;
 const HIGH_REACH = 2;
 
-/** The axis top, a round figure at or above the highest reading unless that would flatten the line. */
-export function reach(track: Track): { top: number; cut: boolean } {
+/** The value nine steps in ten are at or under. */
+function usual(values: readonly (number | null)[]): number {
+  const held = values.filter((value) => value !== null).sort((a, b) => a - b);
+  return held[Math.floor(held.length * 0.9)] ?? 0;
+}
+
+/** The axis top, a round figure at or above `highest` unless that would flatten the line. `cut` is the
+ *  highest value drawn where the axis stops short of it. */
+function axis(highest: number, limit: number): { top: number; cut: number | null } {
+  const top = ceiling(limit > 0 ? Math.min(limit, highest) : highest);
+  return { top, cut: highest > top ? highest : null };
+}
+
+/** The axis of a line under the shade of its steps' highest readings. */
+export function reach(track: Track): { top: number; cut: number | null } {
   const mean = Math.max(...track.mean.map((value) => value ?? 0));
-  const highs = track.high.filter((value) => value !== null).sort((a, b) => a - b);
-  const usual = highs[Math.floor(highs.length * 0.9)] ?? 0;
-  const limit = Math.max(mean * MEAN_REACH, usual * HIGH_REACH);
-  const top = ceiling(limit > 0 ? Math.min(limit, track.peak.value) : track.peak.value);
-  return { top, cut: track.peak.value > top };
+  return axis(track.peak.value, Math.max(mean * MEAN_REACH, usual(track.high) * HIGH_REACH));
+}
+
+/** The axis of a line drawn alone. */
+export function reachOfLine({ mean }: Track): { top: number; cut: number | null } {
+  return axis(Math.max(...mean.map((value) => value ?? 0)), usual(mean) * HIGH_REACH);
 }
 
 /** The step holding `time`, or null where the steps do not cover it. */
