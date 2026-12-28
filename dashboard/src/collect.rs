@@ -339,6 +339,23 @@ pub struct EpochInfo {
     pub account_cost_limit: u64,
 }
 
+impl EpochInfo {
+    /// The slots `leader` leads by this record's turns, in order.
+    fn slots_led_by(&self, leader: &Pubkey) -> Vec<Slot> {
+        let leader = leader.to_string();
+        let Some(ours) = self.leaders.iter().position(|key| *key == leader) else {
+            return Vec::new();
+        };
+        let stride = NUM_CONSECUTIVE_LEADER_SLOTS.get();
+        (self.start_slot..)
+            .step_by(stride)
+            .zip(&self.turns)
+            .filter(|(_, turn)| usize::from(**turn) == ours)
+            .flat_map(|(first, _)| (first..).take(stride))
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Health {
     pub replay: ReplayHealth,
@@ -2142,7 +2159,11 @@ impl Collector {
             let previous = epoch
                 .checked_sub(1)
                 .map(|before| self.epoch_record(bank, before))
-                .filter(|record| !record.turns.is_empty());
+                .filter(|record| !record.turns.is_empty())
+                .map(|record| EpochInfo {
+                    my_leader_slots: record.slots_led_by(&me),
+                    ..record
+                });
 
             let mut archive = self.epochs.write().unwrap();
             archive.clear();
@@ -3001,16 +3022,48 @@ mod tests {
         assert!(held.iter().all(|record| record.epoch <= epoch));
     }
 
-    #[test]
-    fn test_a_kept_past_epoch_carries_no_leader_slots_of_ours() {
-        let harness = fixture();
-        let collector = harness.collector();
-        let bank = harness.working_bank();
-        let epoch = bank.epoch_schedule().get_epoch(bank.slot());
+    fn epoch_of(
+        epoch: Epoch,
+        start_slot: Slot,
+        slots_in_epoch: u64,
+        leaders: &[Pubkey],
+        turns: &[u16],
+    ) -> EpochInfo {
+        EpochInfo {
+            epoch,
+            start_slot,
+            end_slot: start_slot.saturating_add(slots_in_epoch).saturating_sub(1),
+            slots_in_epoch,
+            my_leader_slots: Vec::new(),
+            leaders: leaders.iter().map(Pubkey::to_string).collect(),
+            turns: turns.to_vec(),
+            block_cost_limit: 0,
+            account_cost_limit: 0,
+        }
+    }
 
-        let record = collector.epoch_record(&bank, epoch);
-        assert!(record.my_leader_slots.is_empty());
-        assert_eq!(record.epoch, epoch);
+    #[test]
+    fn test_our_slots_by_a_records_turns_are_those_the_schedule_gives() {
+        let harness = fixture();
+        let mut collector = harness.collector();
+        collector.tick();
+
+        let held = harness.epochs.read().unwrap();
+        let current = held.last().unwrap();
+        assert!(!current.my_leader_slots.is_empty());
+        let me = harness.ctx.identity();
+        assert_eq!(current.slots_led_by(&me), current.my_leader_slots);
+        assert!(current.slots_led_by(&Pubkey::new_unique()).is_empty());
+    }
+
+    #[test]
+    fn test_our_slots_are_every_slot_of_our_turns() {
+        let (us, them) = (Pubkey::new_unique(), Pubkey::new_unique());
+        let record = epoch_of(3, 100, 16, &[them, us], &[0, 1, 0, 1]);
+        assert_eq!(
+            record.slots_led_by(&us),
+            [104, 105, 106, 107, 112, 113, 114, 115]
+        );
     }
 
     #[test]
