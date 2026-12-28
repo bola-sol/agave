@@ -1719,7 +1719,7 @@ impl Collector {
                 .promote(confirmed, SlotLevel::OptimisticallyConfirmed),
         );
 
-        changed.extend(self.slots.mark_skipped_below(root));
+        changed.extend(self.settle_incomplete(root_bank));
         self.totals = self.totals.split_off(&root.saturating_sub(TOTALS_KEPT));
 
         for entry in &changed {
@@ -1749,6 +1749,21 @@ impl Collector {
         if captured || filled || led || read || timed || retimed || dropped || refilled {
             self.publish_produced();
         }
+    }
+
+    /// Slots the root has passed that never replayed here, judged by the chain's own record: after a
+    /// start, a block can be known from its certificate alone.
+    fn settle_incomplete(&mut self, root_bank: &dyn BankView) -> Vec<SlotEntry> {
+        let due = self.slots.incomplete_below(root_bank.slot());
+        // Read only when a slot has come due: the sysvar is a 128 KB bitmap.
+        if due.is_empty() {
+            return Vec::new();
+        }
+        let Some(chain) = root_bank.get_slot_history() else {
+            return Vec::new();
+        };
+        let (verdicts, _) = judge_slots(due, |slot| chain.check(slot));
+        self.slots.settle(verdicts)
     }
 
     /// Read-back rows the recording left below rooted, judged once the root passes them, by the
@@ -4499,6 +4514,34 @@ mod tests {
         collector.refill_from(receiver);
         collector.tick();
         assert_eq!(collector.unsettled, [9_000]);
+    }
+
+    #[test]
+    fn test_a_block_known_only_from_its_certificate_is_not_skipped() {
+        use crate::certs::Reward;
+
+        let harness = fixture();
+        harness.advance_to(2);
+        harness.advance_to(4);
+        harness.bank_forks.write().unwrap().set_root(4, None, None);
+        let mut collector = harness.collector();
+        // The chain has 2 and passed over 3, and neither replayed while this ran.
+        for slot in [2, 3] {
+            collector
+                .slots
+                .update(slot, |entry| entry.reward = Some(Reward::Paid));
+        }
+        let root_bank = harness.bank_forks.read().unwrap().root_bank();
+        let settled: Vec<(Slot, SlotLevel)> = collector
+            .settle_incomplete(&root_bank)
+            .iter()
+            .map(|entry| (entry.slot, entry.level))
+            .collect();
+        assert_eq!(
+            settled,
+            [(2, SlotLevel::Finalized), (3, SlotLevel::Skipped)]
+        );
+        assert!(collector.settle_incomplete(&root_bank).is_empty());
     }
 
     #[test]

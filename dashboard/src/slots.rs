@@ -192,16 +192,19 @@ impl SlotRing {
             .collect()
     }
 
-    pub fn mark_skipped_below(&mut self, up_to: Slot) -> Vec<SlotEntry> {
-        let stale: Vec<Slot> = self
-            .entries
-            .iter()
-            .filter(|(slot, entry)| **slot < up_to && entry.level == SlotLevel::Incomplete)
+    /// The slots below `up_to` never replayed here: skipped, or known only from what followed them.
+    pub fn incomplete_below(&self, up_to: Slot) -> Vec<Slot> {
+        self.entries
+            .range(..up_to)
+            .filter(|(_, entry)| entry.level == SlotLevel::Incomplete)
             .map(|(&slot, _)| slot)
-            .collect();
-        stale
+            .collect()
+    }
+
+    pub fn settle(&mut self, verdicts: Vec<(Slot, SlotLevel)>) -> Vec<SlotEntry> {
+        verdicts
             .into_iter()
-            .filter_map(|slot| self.update(slot, |entry| entry.level = SlotLevel::Skipped))
+            .filter_map(|(slot, level)| self.update(slot, |entry| entry.level = level))
             .collect()
     }
 
@@ -435,13 +438,16 @@ mod tests {
     }
 
     #[test]
-    fn test_marking_skipped_leaves_completed_slots_alone() {
+    fn test_only_slots_never_replayed_below_the_root_are_to_be_judged() {
         let mut ring = SlotRing::new(16);
         ring.update(1, |entry| entry.level = SlotLevel::Completed);
         ring.update(2, |_| {});
-        let skipped = ring.mark_skipped_below(3);
-        assert_eq!(skipped.len(), 1);
-        assert_eq!(skipped[0].slot, 2);
+        ring.update(3, |_| {});
+        assert_eq!(ring.incomplete_below(3), [2]);
+        let settled = ring.settle(vec![(2, SlotLevel::Skipped)]);
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].slot, 2);
+        assert!(ring.incomplete_below(3).is_empty());
         assert_eq!(ring.get(1).unwrap().level, SlotLevel::Completed);
     }
 }
