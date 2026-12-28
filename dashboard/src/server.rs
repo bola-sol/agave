@@ -13,6 +13,7 @@ use {
         },
         rewind_log::{Block, RewindLog},
         search::{SearchParams, future, leader_rows, search, summarize},
+        slot_chart::{ChartParams, chart},
         validator_info::ValidatorInfoCache,
     },
     soketto::{
@@ -644,6 +645,8 @@ async fn serve_websocket(
             Some(answer_search(scan, id, params, &handles).await)
         } else if let Some((id, params)) = read_request(&incoming) {
             Some(answer_read(id, params, &handles).await)
+        } else if let Some((id, params)) = chart_request(&incoming) {
+            Some(answer_chart(id, params, &handles).await)
         } else {
             respond(&incoming, &handles)
         };
@@ -890,6 +893,38 @@ async fn answer_read(
     match json {
         Ok(Some(json)) => encode_json_with_id("rewind", "read", id, &json),
         _ => encode_with_id("rewind", "read", id, &()),
+    }
+}
+
+/// A request for the slot history averaged per step, with its parameters if they parse.
+fn chart_request(payload: &[u8]) -> Option<(Option<u64>, Option<ChartParams>)> {
+    let request: Request = serde_json::from_slice(payload).ok()?;
+    ((request.topic.as_str(), request.key.as_str()) == ("slot", "chart"))
+        .then(|| (request.id, serde_json::from_value(request.params).ok()))
+}
+
+/// Behind the searches' permit, as it reads the same history as far.
+async fn answer_chart(id: Option<u64>, params: Option<ChartParams>, handles: &Handles) -> Message {
+    let checked = params
+        .ok_or("chart needs series the history keeps, a before slot, a from, a to and points")
+        .and_then(|params| params.check().map(|()| params));
+    let params = match checked {
+        Ok(params) => params,
+        Err(error) => {
+            return encode_with_id("slot", "chart", id, &serde_json::json!({ "error": error }));
+        }
+    };
+    let Ok(_permit) = SEARCHES.acquire().await else {
+        return encode_with_id("slot", "chart", id, &());
+    };
+    let history = handles.history.clone();
+    match spawn_blocking(move || {
+        chart(&history, &params).map(|chart| encode_with_id("slot", "chart", id, &chart))
+    })
+    .await
+    {
+        Ok(Some(reply)) => reply,
+        _ => encode_with_id("slot", "chart", id, &()),
     }
 }
 
@@ -1714,6 +1749,28 @@ mod tests {
             for line in head.split("\r\n").skip(1) {
                 assert!(line.contains(':'), "malformed header line: {line:?}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_a_chart_is_answered_with_its_id_or_what_was_wrong() {
+        let ask = async |params: &str| {
+            let request = format!(r#"{{"topic":"slot","key":"chart","id":31,"params":{params}}}"#);
+            let (id, params) = chart_request(request.as_bytes()).expect("a chart");
+            answer_chart(id, params, &handles()).await
+        };
+        let reply = ask(r#"{"series":["replay"],"before":9,"from":1,"to":3,"points":2}"#).await;
+        assert!(reply.contains(r#""id":31"#), "{reply}");
+        assert!(reply.contains(r#""mean":[null,null]"#), "{reply}");
+        for params in [
+            r#"{"series":["swap"],"before":9,"from":1,"to":3,"points":2}"#,
+            r#"{"series":[],"before":9,"from":1,"to":3,"points":2}"#,
+            r#"{"series":["replay"],"before":9,"from":3,"to":3,"points":2}"#,
+            r#"{"series":["replay"],"from":1,"to":3,"points":2}"#,
+        ] {
+            let reply = ask(params).await;
+            assert!(reply.contains(r#""id":31"#), "{reply}");
+            assert!(reply.contains(r#""error":"#), "{params}: {reply}");
         }
     }
 

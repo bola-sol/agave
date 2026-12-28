@@ -126,6 +126,11 @@ impl SlotHistory {
         self.live_from = slot;
     }
 
+    /// Whether a row's replay measures replay, not a backlog after a start.
+    pub fn replay_counts(&self, slot: Slot, _row: &PackedSlot) -> bool {
+        slot >= self.live_from
+    }
+
     pub fn get(&self, slot: Slot) -> Option<&PackedSlot> {
         let (held, row) = self.rows.get(self.index(slot))?;
         // Unfilled rows hold slot 0, so slot 0 itself is never reported.
