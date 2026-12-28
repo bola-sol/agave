@@ -6,6 +6,7 @@ use {
     crate::{
         collect::{CATCH_UP_SLOTS_PER_SECOND, FAILED_UNREAD, system_time_nanos},
         context::{DashboardContext, StartProgress},
+        host_history::{HostHistory, HostReading},
         host_stats::{self, CpuUse, HostSnapshot, ResidentKinds},
         metrics_tap::{
             AccountsFiles, AccountsTotals, BundleTotals, ExecutedTotals, GOSSIP_ENTRY_TYPES,
@@ -33,7 +34,7 @@ use {
         net::SocketAddr,
         path::{Path, PathBuf},
         sync::{
-            Arc,
+            Arc, RwLock,
             atomic::{AtomicU64, Ordering},
         },
         time::{Duration, Instant, SystemTime},
@@ -49,7 +50,7 @@ const SLOT_LISTS_SENT: usize = 500;
 
 const THREADS_HISTORY: usize = 60;
 
-/// The host and thread readings stop while nobody watches; one older than this spans such a gap.
+/// A reading older than this spans a gap, as the thread readings have while nobody watches.
 const WATCH_GAP: Duration = Duration::from_secs(5);
 
 const THREAD_ROWS: usize = 8;
@@ -972,6 +973,7 @@ pub struct Meters {
     tpu: TpuMeter,
     threads: ThreadMeter,
     gossip: GossipMeter,
+    host_history: Arc<RwLock<HostHistory>>,
 }
 
 impl Meters {
@@ -1005,6 +1007,37 @@ impl Meters {
             tpu: TpuMeter::new(),
             threads: ThreadMeter::default(),
             gossip: GossipMeter::new(),
+            host_history: Arc::new(RwLock::new(HostHistory::new())),
+        }
+    }
+
+    /// Keeps the host readings where the server answers from, in place of a store of its own.
+    pub fn keep_host_history(&mut self, history: Arc<RwLock<HostHistory>>) {
+        self.host_history = history;
+    }
+
+    /// What this tick read of the host goes into the history, each part only if it was read.
+    fn note_host_history(&mut self) {
+        let network = self.network.read.take();
+        let host = self.host.read.take();
+        let drops = self.sockets.drop_totals.take();
+        if network.is_none() && host.is_none() && drops.is_none() {
+            return;
+        }
+        let Some(at_ms) = system_time_nanos(SystemTime::now()).checked_div(1_000_000) else {
+            return;
+        };
+        let Ok(mut history) = self.host_history.write() else {
+            return;
+        };
+        if let Some(network) = network {
+            history.note_network(at_ms, &network);
+        }
+        if let Some(host) = host {
+            history.note_host(at_ms, &host);
+        }
+        if let Some(drops) = drops {
+            history.note_drops(at_ms, drops);
         }
     }
 
@@ -1022,28 +1055,25 @@ impl Meters {
         // Read whether or not anyone watches, so the route peak covers the whole day.
         self.interfaces.tick(&self.publisher, interface_rates);
         self.tpu.collect_xdp(&self.metrics_tap, &self.publisher);
-        // The `/proc` walks run only while somebody is watching. The rest is
-        // cheap and keeps the charts whole for a viewer connecting.
-        let watched = self.publisher.subscriber_count() > 0;
-        if watched {
-            self.host
-                .tick(&self.ctx, &self.metrics_tap, &self.publisher);
+        // The host and the sockets are read whether or not anyone watches, so their history has
+        // no holes. The walk over every thread is the costly one and waits for a viewer.
+        self.host
+            .tick(&self.ctx, &self.metrics_tap, &self.publisher);
+        if self.publisher.subscriber_count() > 0 {
             self.threads.tick(&self.publisher);
         }
-        // Until startup ends whether or not anyone watches, so the totals begin there.
-        if watched || self.sockets.drops_baseline.is_none() {
-            let running = matches!(
-                *self.startup_progress.read().unwrap(),
-                ValidatorStartProgress::Running
-            );
-            self.sockets.tick(
-                &self.ctx,
-                &self.metrics_tap.counters(),
-                running,
-                alpenglow,
-                &self.publisher,
-            );
-        }
+        let running = matches!(
+            *self.startup_progress.read().unwrap(),
+            ValidatorStartProgress::Running
+        );
+        self.sockets.tick(
+            &self.ctx,
+            &self.metrics_tap.counters(),
+            running,
+            alpenglow,
+            &self.publisher,
+        );
+        self.note_host_history();
         self.collect_from_metrics();
     }
 
@@ -1165,6 +1195,8 @@ impl Throughput {
 
 #[derive(Default)]
 struct NetworkMeter {
+    /// The rates of the latest tick, until the history takes them.
+    read: Option<Network>,
     last: Option<(NetReading, Instant)>,
     history: Vec<NetworkSample>,
     /// Each interface's bytes a second over the same interval as the host total.
@@ -1217,6 +1249,7 @@ impl NetworkMeter {
 
     fn publish(&mut self, publisher: &Publisher, rates: Network) {
         publisher.publish(TOPIC_SUMMARY, "network", &rates);
+        self.read = Some(rates.clone());
 
         let sample = NetworkSample {
             timestamp_nanos: system_time_nanos(SystemTime::now()),
@@ -1400,6 +1433,8 @@ fn interface_shown(
 
 #[derive(Default)]
 struct HostMeter {
+    /// The latest tick's figures, until the history takes them.
+    read: Option<HostReading>,
     last: Option<(HostSnapshot, Instant)>,
     unavailable: bool,
     paths: Option<Vec<HostPath>>,
@@ -1527,6 +1562,7 @@ impl HostMeter {
             devices: device_loads(paths, &current, &previous, interval_ms, seconds),
         };
         self.last = Some((current, now));
+        self.read = Some(HostReading::from(&host));
         publisher.publish(TOPIC_SUMMARY, "host", &host);
     }
 }
@@ -1644,6 +1680,9 @@ struct SocketMeter {
     /// Set once the table has been read, so an empty table before then does not say the TPU port is
     /// bound elsewhere.
     sampled: bool,
+    /// Each port's drop counter as the kernel holds it at the latest tick, until the history
+    /// takes them. Not the totals shown, which stay at nought after a socket is bound again.
+    drop_totals: Option<Vec<(u16, u64)>>,
     published: Debounced<IngestSummary>,
 }
 
@@ -1659,6 +1698,7 @@ impl SocketMeter {
             known_sockets: HashMap::new(),
             unavailable: false,
             sampled: false,
+            drop_totals: None,
             published: Debounced::new(TOPIC_SUMMARY, "ingest_paths"),
         }
     }
@@ -1753,6 +1793,12 @@ impl SocketMeter {
         if paths.is_empty() {
             return;
         }
+        self.drop_totals = Some(
+            ports
+                .iter()
+                .filter_map(|port| Some((port.port, self.known_sockets.get(&port.port)?.drops)))
+                .collect(),
+        );
         let summary = IngestSummary {
             window_seconds: self
                 .drops_window
@@ -2302,7 +2348,7 @@ fn push_history<T: Serialize>(
 mod tests {
     use {
         super::*,
-        crate::fixture::fixture,
+        crate::{fixture::fixture, host_history::SeriesKey},
         solana_metrics::datapoint::DataPoint,
         solana_pubkey::Pubkey,
         solana_rpc::optimistically_confirmed_bank_tracker::BankNotification,
@@ -3149,7 +3195,7 @@ mod tests {
 
     #[test]
     fn test_an_unread_socket_table_does_not_say_tpu_moved() {
-        // The socket meter waits for a viewer, so an empty table may never have been read.
+        // Before the socket meter's first tick an empty table has not been read.
         let harness = fixture();
         let mut meters = harness.meters();
         let used = quic_tap(1);
@@ -3392,9 +3438,11 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn test_the_proc_walks_wait_for_a_viewer() {
+    fn test_the_thread_walk_waits_for_a_viewer_and_the_host_does_not() {
         let harness = fixture();
         let mut meters = harness.meters();
+        let history = Arc::new(RwLock::new(HostHistory::new()));
+        meters.keep_host_history(history.clone());
         meters.tick();
         sleep(Duration::from_millis(20));
         meters.tick();
@@ -3404,6 +3452,20 @@ mod tests {
                 .is_none(),
             "the thread walk ran with nobody watching"
         );
+        assert!(
+            harness.published_key("summary", "host").is_some(),
+            "the host was not read with nobody watching"
+        );
+        {
+            // Let go before the next tick writes.
+            let history = history.read().unwrap();
+            let from = history
+                .range(&[SeriesKey::Load], 0, 1, 1)
+                .held_from
+                .expect("the host's history holds nothing");
+            let held = history.range(&[SeriesKey::Load], from, from.saturating_add(1), 1);
+            assert!(held.series[0].mean[0].is_some());
+        }
 
         let _viewer = harness.publisher.subscribe();
         meters.tick();

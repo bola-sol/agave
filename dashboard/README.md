@@ -86,6 +86,8 @@ the domain in the site block is the name to allow, and nothing else is needed.
   names of leftover directories beside them, the XDP interface's driver and
   model and the kernel version where XDP is on, the validator's thread names
   and the cores each is pinned to, and when a snapshot is being written.
+- `host.range` answers anyone who can reach the page with up to two days of those
+  readings, network traffic and socket drops.
 - It lists by name every network interface but loopback that is up, routed or
   carrying traffic, with its kind, state, MTU, route count, traffic, the bond
   or bridge it belongs to and, for a tunnel, the interface carrying it. A VPN
@@ -94,12 +96,16 @@ the domain in the site block is the name to allow, and nothing else is needed.
 ### What it costs the validator
 
 The expensive sampling only runs while at least one viewer is connected: on the
-collector, the cluster-wide validator list; on the meters, the `/proc` walks
-behind the host, thread and socket panels. With nobody watching, the collector
-does slot bookkeeping, the meters keep the clock, throughput, network counters
-and the totals lifted from metrics points, and little else runs. A viewer
-connecting finds the throughput and network charts whole; the host, thread and
-socket panels fill from that moment.
+collector, the cluster-wide validator list; on the meters, the walk over every
+thread behind the thread panel. With nobody watching, the collector does slot
+bookkeeping, and the meters keep the clock, throughput, network counters and
+the totals lifted from metrics points. They also read the host and the sockets
+once a second, viewer or not: everything INPUTS.md lists under the host but the
+threads, which includes a `statvfs` on each data path and a listing of the
+snapshot archives. That keeps the two days of host readings `host.range`
+answers from whole while the dashboard runs. A viewer connecting finds the
+throughput, network, host and socket figures current; the thread panel fills
+from that moment.
 
 What runs whatever the audience, beyond that: a metrics tap that observes the
 datapoints the validator already emits, a listing of the snapshot archive
@@ -163,7 +169,9 @@ touched. The recorder listens as a page does, so the work done only while
 somebody watches runs all the time. A page reaches further back than its own
 fifteen minutes by fetching the blocks it needs, and restarts show as gaps.
 At startup the validator reads the recording back for our blocks, turns,
-waterfalls, costs and fee tables, so the Slots page keeps them across a restart.
+waterfalls, costs and fee tables, so the Slots page keeps them across a restart,
+and for the host's readings, which `host.range` answers from; without the flag
+those begin again at each start.
 Without the flag nothing is written and a page rewinds no further back than
 when it was opened. Replies to requests are not recorded, so schedule searches,
 the Gossip peer table and certificate lists and the Cluster charts are not
@@ -217,7 +225,9 @@ that `id` alone: `summary.ping`, `summary.displays` for the whole name table,
 for what this node's own certificates left out per validator, both rebuilt
 every five seconds while either is asked for and once a minute otherwise,
 `epoch.query` for a held epoch's schedule, `slot.range` for a run of slots
-out of the packed history, which holds an epoch, `slot.search` for a page of
+out of the packed history, which holds an epoch, `host.range` for up to three
+of the host's readings over a window, out of two days kept in ten-second
+bins, `slot.search` for a page of
 the turns in it that match a leader's name or key, a slot number, this
 validator or a condition on their slots or leaders, down or up from a given
 slot or time, `slot.summary` for the same matches summed up overall and by

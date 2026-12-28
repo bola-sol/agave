@@ -1,8 +1,9 @@
-//! Our blocks, turns and per-slot reports read back from the rewind log at startup, so a restart keeps
-//! the slot page's history.
+//! Our blocks, turns, per-slot reports and host readings read back from the rewind log at startup,
+//! so a restart keeps the slot page's history and the host's.
 
 use {
     crate::{
+        host_history::HostHistory,
         metrics_tap::{SlotCost, SlotWaterfall, keep_newest},
         produced::{BlockFees, MAX_HELD_BLOCKS, ProducedBlock},
         rewind_log::RewindLog,
@@ -18,13 +19,16 @@ const PREFIX: &str = r#"{"topic":"summary","key":""#;
 const VALUE: &str = r#"","value":"#;
 
 /// What the log held of ours, each slot as last recorded.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Refilled {
     pub blocks: BTreeMap<Slot, ProducedBlock>,
     pub turns: BTreeMap<Slot, LeaderTurn>,
     pub waterfalls: BTreeMap<Slot, SlotWaterfall>,
     pub costs: BTreeMap<Slot, SlotCost>,
     pub fees: BTreeMap<Slot, BlockFees>,
+    /// The host's readings, binned by when each was recorded; `None` with none read, and once the
+    /// service has taken them.
+    pub host: Option<HostHistory>,
     pub segments: usize,
     /// Lines with one of our keys that did not parse.
     pub unread: usize,
@@ -38,13 +42,16 @@ pub fn read(log: &RewindLog, segments: &[(u64, u64, usize)], stop: impl Fn() -> 
         if stop() {
             break;
         }
+        if let Some(host) = &mut refilled.host {
+            host.begin_segment();
+        }
         for block in 0..*blocks {
             // A segment pruned since it was listed reads as nothing.
             let Some(block) = log.read(*start, block) else {
                 break;
             };
             for line in block.text.lines() {
-                refilled.apply(line);
+                refilled.apply(line, block.keyframe);
             }
         }
         refilled.segments = refilled.segments.saturating_add(1);
@@ -53,11 +60,11 @@ pub fn read(log: &RewindLog, segments: &[(u64, u64, usize)], stop: impl Fn() -> 
     refilled
 }
 
-/// The key and the value's text of a summary line, the rest unparsed.
-fn split(line: &str) -> Option<(&str, &str)> {
-    let (_, json) = line.split_once(' ')?;
+/// When a summary line was recorded, its key and its value's text, the rest unparsed.
+fn split(line: &str) -> Option<(u64, &str, &str)> {
+    let (at_ms, json) = line.split_once(' ')?;
     let (key, value) = json.strip_prefix(PREFIX)?.split_once(VALUE)?;
-    Some((key, value.strip_suffix('}')?))
+    Some((at_ms.parse().ok()?, key, value.strip_suffix('}')?))
 }
 
 fn parse<T: DeserializeOwned>(value: &str) -> Option<T> {
@@ -65,11 +72,17 @@ fn parse<T: DeserializeOwned>(value: &str) -> Option<T> {
 }
 
 impl Refilled {
-    fn apply(&mut self, line: &str) {
-        let Some((key, value)) = split(line) else {
+    /// `opening` for a line of a segment's own copy of what a joining page is sent.
+    fn apply(&mut self, line: &str, opening: bool) {
+        let Some((at_ms, key, value)) = split(line) else {
             return;
         };
         let read = match key {
+            "host" | "network" | "ingest_paths" => self
+                .host
+                .get_or_insert_with(HostHistory::new)
+                .note_recorded(at_ms, key, value, opening)
+                .and_then(|read| read.then_some(())),
             "produced_block" => parse(value).map(|block: ProducedBlock| {
                 self.blocks.insert(block.slot, block);
             }),
@@ -172,9 +185,18 @@ mod tests {
 
     /// Records what `publish` sends, a step at a time, then reads it all back.
     fn record(dir: &Path, publish: impl FnOnce(&Publisher, &mut dyn FnMut())) -> Refilled {
+        record_from(dir, 1_000_000, publish)
+    }
+
+    /// One run of the process recording into `dir` from `start`, then everything `dir` holds.
+    fn record_from(
+        dir: &Path,
+        start: u64,
+        publish: impl FnOnce(&Publisher, &mut dyn FnMut()),
+    ) -> Refilled {
         let log = Arc::new(RewindLog::open(dir).unwrap());
         let publisher = Arc::new(Publisher::new());
-        let now = Arc::new(AtomicU64::new(1_000_000));
+        let now = Arc::new(AtomicU64::new(start));
         let clock = now.clone();
         let mut recorder = Recorder::new(
             log,
@@ -202,8 +224,8 @@ mod tests {
     fn round_trip<T: serde::Serialize + DeserializeOwned>(key: &str, value: &T) -> T {
         let message = crate::proto::encode(TOPIC_SUMMARY, key, value);
         let line = format!("1 {}", message.text());
-        let (read_key, text) = split(&line).unwrap();
-        assert_eq!(read_key, key);
+        let (at_ms, read_key, text) = split(&line).unwrap();
+        assert_eq!((at_ms, read_key), (1, key));
         parse(text).unwrap()
     }
 
@@ -421,6 +443,68 @@ mod tests {
         assert_eq!(slots(&refilled.waterfalls), [10]);
         assert_eq!(slots(&refilled.turns), [8]);
         assert_eq!(slots(&refilled.fees), [10]);
+    }
+
+    #[test]
+    fn test_host_readings_are_binned_by_when_they_were_recorded() {
+        use crate::{host_history::SeriesKey, meters::Network};
+
+        let dir = tempfile::tempdir().unwrap();
+        let refilled = record(dir.path(), |publisher, step| {
+            for received_per_second in [100, 200, 300] {
+                let network = Network {
+                    received_per_second,
+                    sent_per_second: 0,
+                };
+                publisher.publish(TOPIC_SUMMARY, "network", &network);
+                step();
+            }
+            publisher.publish(TOPIC_SUMMARY, "host", &"not a host");
+        });
+        // The recorder's clock starts at a thousand seconds and moves a second a step.
+        let range = refilled
+            .host
+            .unwrap()
+            .range(&[SeriesKey::NetIn], 1_000_000, 1_010_000, 1);
+        assert_eq!(range.series[0].mean, [Some(200.0)]);
+        assert_eq!(range.series[0].max, [Some(300.0)]);
+        assert_eq!(range.held_from, Some(1_000_000));
+        assert_eq!(refilled.unread, 1);
+    }
+
+    #[test]
+    fn test_drops_recorded_by_two_runs_are_not_counted_from_one_to_the_other() {
+        use crate::host_history::SeriesKey;
+
+        let ingest = |total: u64| serde_json::json!({ "window_seconds": 60.0, "paths": [{ "port": 8001, "drops_total": total }] });
+        let dir = tempfile::tempdir().unwrap();
+        record_from(dir.path(), 1_000_000, |publisher, step| {
+            publisher.publish(TOPIC_SUMMARY, "ingest_paths", &ingest(30));
+            step();
+            publisher.publish(TOPIC_SUMMARY, "ingest_paths", &ingest(40));
+            step();
+        });
+        // The next run opens its segment before its meters have read a socket, and its first
+        // totals have no baseline taken off them yet.
+        let refilled = record_from(dir.path(), 1_100_000, |publisher, step| {
+            publisher.publish(TOPIC_SUMMARY, "ingest_paths", &ingest(5_000_050));
+            step();
+            publisher.publish(TOPIC_SUMMARY, "ingest_paths", &ingest(5_000_060));
+            step();
+        });
+        let host = refilled.host.unwrap();
+        let first = host.range(&[SeriesKey::UdpDrops], 1_000_000, 1_010_000, 1);
+        assert_eq!(first.series[0].mean, [Some(1.0)]);
+        // Ten dropped in the second run, and nothing of the time between the two.
+        let rest = host.range(&[SeriesKey::UdpDrops], 1_010_000, 1_110_000, 10);
+        let mut expected = vec![None; 10];
+        expected[9] = Some(1.0);
+        assert_eq!(rest.series[0].mean, expected);
+        assert_eq!(rest.series[0].max, {
+            let mut max = vec![None; 10];
+            max[9] = Some(10.0);
+            max
+        });
     }
 
     #[test]

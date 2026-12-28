@@ -10,6 +10,7 @@ use {
         config::DashboardConfig,
         context::{DashboardContext, StartProgress},
         history::{PACKED_SLOTS, SlotHistory},
+        host_history::HostHistory,
         meters::{METER_INTERVAL, Meters},
         metrics_tap::MetricsTap,
         proto::{Publisher, TOPIC_SUMMARY},
@@ -56,6 +57,7 @@ pub struct DashboardService {
     tip_payment_program_id: Option<Pubkey>,
     commission_bps: Option<u16>,
     history: Arc<RwLock<SlotHistory>>,
+    host_history: Arc<RwLock<HostHistory>>,
     info_cache: Arc<RwLock<ValidatorInfoCache>>,
     epochs: Arc<RwLock<Vec<EpochInfo>>>,
     replies: Arc<Replies>,
@@ -112,19 +114,29 @@ impl DashboardService {
                 }
             });
 
+        let host_history = Arc::new(RwLock::new(HostHistory::new()));
+
         // Listed before the recorder opens a segment of its own.
         let (refill, filler) = match &rewind {
             Some(rewind_log) => {
                 let segments = rewind_log.range();
                 let rewind_log = rewind_log.clone();
                 let exit = exit.clone();
+                let host_history = host_history.clone();
                 let (sender, receiver) = crossbeam_channel::bounded(1);
                 let filler = thread::Builder::new()
                     .name("solDashFill".to_string())
                     .spawn(move || {
                         let started = Instant::now();
-                        let refilled =
+                        let mut refilled =
                             refill::read(&rewind_log, &segments, || exit.load(Ordering::Relaxed));
+                        // Behind whatever the meters have read while this ran, and not kept
+                        // for the collector, which has no use for it.
+                        if let Some(read_back) = refilled.host.take()
+                            && let Ok(mut history) = host_history.write()
+                        {
+                            history.merge(&read_back, timestamp());
+                        }
                         log::info!(
                             "dashboard: read back {} blocks and {} turns from {} segments in \
                              {:?}, {} lines unread",
@@ -163,6 +175,7 @@ impl DashboardService {
                 epochs: epochs.clone(),
                 replies: replies.clone(),
                 rewind: rewind.clone(),
+                host: host_history.clone(),
             };
             let exit = exit.clone();
             thread::Builder::new()
@@ -277,6 +290,7 @@ impl DashboardService {
             tip_payment_program_id: config.tip_payment_program_id,
             commission_bps: config.commission_bps,
             history,
+            host_history,
             info_cache,
             epochs,
             replies,
@@ -325,6 +339,7 @@ impl DashboardService {
             let context = context.clone();
             let metrics_tap = self.metrics_tap.clone();
             let failed_total = failed_total.clone();
+            let host_history = self.host_history.clone();
             thread::Builder::new()
                 .name("solDashMeter".to_string())
                 .spawn(move || {
@@ -336,6 +351,7 @@ impl DashboardService {
                         metrics_tap,
                         failed_total,
                     );
+                    meters.keep_host_history(host_history);
                     while !exit.load(Ordering::Relaxed) {
                         meters.tick();
                         thread::sleep(METER_INTERVAL);
@@ -416,7 +432,9 @@ async fn wait_for_exit(exit: Arc<AtomicBool>) {
 #[cfg(test)]
 mod tests {
     use {
-        super::*, crate::fixture::fixture, solana_core::validator::ValidatorStartProgress,
+        super::*,
+        crate::{fixture::fixture, host_history::SeriesKey},
+        solana_core::validator::ValidatorStartProgress,
         std::sync::mpsc,
     };
 
@@ -505,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn test_blocks_recorded_before_a_restart_are_read_back() {
+    fn test_what_was_recorded_before_a_restart_is_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let rewind = dir.path().join("rewind");
         {
@@ -520,6 +538,11 @@ mod tests {
             recorder.step();
             let block = crate::produced::sample_block(7);
             publisher.publish_update(TOPIC_SUMMARY, "produced_block", 7, &block);
+            let network = crate::meters::Network {
+                received_per_second: 900,
+                sent_per_second: 0,
+            };
+            publisher.publish(TOPIC_SUMMARY, "network", &network);
             recorder.step();
             recorder.close();
         }
@@ -540,6 +563,22 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(held(), "the recorded block was not read back");
+        // Merged before the blocks are handed over, and the meters add to the same store.
+        let now = timestamp();
+        let traffic = service.host_history.read().unwrap().range(
+            &[SeriesKey::NetIn],
+            now.saturating_sub(60_000),
+            now.saturating_add(10_000),
+            7,
+        );
+        assert!(
+            traffic.series[0]
+                .max
+                .iter()
+                .flatten()
+                .any(|max| *max >= 900.0),
+            "{traffic:?}"
+        );
         exit.store(true, Ordering::Relaxed);
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || sender.send(service.join()));
