@@ -58,6 +58,8 @@ export class Rewind {
   private heldAt = 0;
   /** Stops a load finishing late from moving a view that has moved on. */
   private loadToken = 0;
+  /** Counts calls of `goTo`, of which only the latest goes. */
+  private goes = 0;
   private rangeTimer: ReturnType<typeof setInterval> | null = null;
   private listeners = new Set<() => void>();
 
@@ -147,6 +149,19 @@ export class Rewind {
     // A load still running for where the view was no longer matters.
     if (!this.wanted && this.state.loading) this.loadToken += 1;
     this.set({ justPaused: false, loading: this.wanted ? this.state.loading : false });
+  }
+
+  /** Goes to `at` from wherever the page is. The recording is listed first, as a page that has been
+   *  live knows only what it holds itself; a viewer who moves meanwhile is left where they went. */
+  async goTo(at: number): Promise<void> {
+    this.pause();
+    this.goes += 1;
+    const go = this.goes;
+    const from = this.at();
+    await this.archive.refresh();
+    if (go !== this.goes || this.state.live || this.state.playing || this.at() !== from) return;
+    this.seek(at);
+    this.settle();
   }
 
   /** A move is finished, as when the slider is let go; a recorded segment it needs is fetched now. */

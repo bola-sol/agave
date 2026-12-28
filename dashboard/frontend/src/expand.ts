@@ -1,0 +1,175 @@
+/** The expanded view of a panel: its figures over a window, a chart each on one time axis. */
+
+import type { HostRange, SlotChart } from "./types";
+
+export type Expandable = "replay" | "network";
+
+export const EXPANDABLE: readonly Expandable[] = ["replay", "network"];
+
+const SECOND = 1_000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+
+export interface ChartWindow {
+  label: string;
+  millis: number;
+  /** Divides the window, and for the machine's readings is whole ten-second bins. */
+  step: number;
+}
+
+/** A figure charted: the server's name for it, and how it is shown. */
+export interface Figure {
+  key: string;
+  label: string;
+  unit: string;
+  /** From the server's unit to the one shown. */
+  scale: number;
+  /** As the rest of the dashboard colours it, where it does. */
+  tone: "good" | "sky" | "apricot" | "lavender" | "rose";
+  /** What follows the figure where its unit is not beside it. */
+  suffix?: string;
+}
+
+interface Panel {
+  title: string;
+  windows: readonly ChartWindow[];
+  /** The window it opens on. */
+  opens: ChartWindow;
+  /** Read from the machine's history, drawn first. */
+  host: readonly Figure[];
+  /** Read from the blocks'. */
+  slots: readonly Figure[];
+  /** Blocks listed, longest first by the first of `slots`. */
+  top: number;
+}
+
+/** As the network card counts them. */
+const PER_MIB = 1 / 2 ** 20;
+
+const HOUR_WINDOW: ChartWindow = { label: "1 hour", millis: HOUR, step: 20 * SECOND };
+const SIX_HOURS: ChartWindow = { label: "6 hours", millis: 6 * HOUR, step: 2 * MINUTE };
+const REPLAY_QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 5 * SECOND };
+
+export const PANELS: Record<Expandable, Panel> = {
+  replay: {
+    title: "Replay over time",
+    windows: [{ label: "5 min", millis: 5 * MINUTE, step: 2 * SECOND }, REPLAY_QUARTER, HOUR_WINDOW, SIX_HOURS],
+    opens: REPLAY_QUARTER,
+    host: [],
+    slots: [
+      { key: "replay", label: "Replay time", unit: "ms a block", scale: 1 / 1_000, tone: "good", suffix: " ms" },
+      { key: "fill", label: "Time to full", unit: "ms a block", scale: 1, tone: "apricot", suffix: " ms" },
+      { key: "compute", label: "Compute", unit: "million CU a block", scale: 1 / 1_000_000, tone: "lavender", suffix: "M" },
+      { key: "transactions", label: "Transactions", unit: "a block", scale: 1, tone: "rose" },
+    ],
+    top: 5,
+  },
+  network: {
+    title: "Host network over time",
+    windows: [{ label: "15 min", millis: 15 * MINUTE, step: 10 * SECOND }, HOUR_WINDOW, SIX_HOURS],
+    opens: HOUR_WINDOW,
+    host: [
+      { key: "net_in", label: "In", unit: "MB a second", scale: PER_MIB, tone: "sky" },
+      { key: "net_out", label: "Out", unit: "MB a second", scale: PER_MIB, tone: "apricot" },
+      { key: "udp_drops", label: "Dropped packets", unit: "a second", scale: 1, tone: "lavender" },
+    ],
+    slots: [{ key: "repaired", label: "Repaired shreds", unit: "a block", scale: 1, tone: "rose" }],
+    top: 0,
+  },
+};
+
+/** One chart: each step's mean and its highest reading, in the unit shown. */
+export interface Track {
+  from: number;
+  step: number;
+  mean: (number | null)[];
+  high: (number | null)[];
+  /** The slot of each step's highest, for a block's figure. */
+  highSlot: (number | null)[] | null;
+  average: number;
+  peak: { value: number; time: number };
+}
+
+const scaled = (values: readonly (number | null)[], scale: number): (number | null)[] =>
+  values.map((value) => (value === null ? null : value * scale));
+
+/** Null where the window holds no reading of the figure. */
+export function slotTrack(chart: SlotChart, figure: Figure): Track | null {
+  const held = chart.series.find((entry) => entry.key === figure.key);
+  if (!held || held.average === null || held.peak === null) return null;
+  return {
+    from: chart.from,
+    step: chart.step_ms,
+    mean: scaled(held.mean, figure.scale),
+    high: scaled(held.max, figure.scale),
+    highSlot: held.max_slot,
+    average: held.average * figure.scale,
+    peak: { value: held.peak.value * figure.scale, time: held.peak.at },
+  };
+}
+
+/** Null where the window holds no reading of the figure. */
+export function hostTrack(range: HostRange, figure: Figure): Track | null {
+  const held = range.series.find((entry) => entry.key === figure.key);
+  if (!held) return null;
+  const mean = scaled(held.mean, figure.scale);
+  const high = scaled(held.max, figure.scale);
+  const real = mean.filter((value) => value !== null);
+  if (real.length === 0) return null;
+  let peak = { value: -Infinity, time: range.from };
+  high.forEach((value, index) => {
+    // The step's middle, as its start can be the step before once the window moves on.
+    if (value !== null && value > peak.value) {
+      peak = { value, time: range.from + (index + 0.5) * range.step_ms };
+    }
+  });
+  return {
+    from: range.from,
+    step: range.step_ms,
+    mean,
+    high,
+    highSlot: null,
+    average: real.reduce((sum, value) => sum + value, 0) / real.length,
+    peak,
+  };
+}
+
+/** How far past the highest mean, or the usual step's highest, the axis reaches for a lone reading. */
+const MEAN_REACH = 4;
+const HIGH_REACH = 2;
+
+/** The axis top before rounding: the highest reading, unless that would flatten the line. */
+export function reach(track: Track): { top: number; cut: boolean } {
+  const mean = Math.max(...track.mean.map((value) => value ?? 0));
+  const highs = track.high.filter((value) => value !== null).sort((a, b) => a - b);
+  const usual = highs[Math.floor(highs.length * 0.9)] ?? 0;
+  const limit = Math.max(mean * MEAN_REACH, usual * HIGH_REACH);
+  return limit > 0 && track.peak.value > limit ? { top: limit, cut: true } : { top: track.peak.value, cut: false };
+}
+
+/** The step holding `time`, or null where the steps do not cover it. */
+export function stepAt(from: number, step: number, count: number, time: number): number | null {
+  const index = Math.floor((time - from) / step);
+  return index >= 0 && index < count ? index : null;
+}
+
+/** The window ending at `now`, its end rounded up to a whole step so the steps stay put as it moves. */
+export function spanAt(window: ChartWindow, now: number): { from: number; to: number } {
+  const to = Math.ceil(now / window.step) * window.step;
+  return { from: to - window.millis, to };
+}
+
+const LEAST_WAIT = 2 * SECOND;
+const MOST_WAIT = 10 * SECOND;
+
+/** Whether to read again: when the window has moved on, or, live, once its newest step has filled some more. */
+export function isDue(
+  last: { to: number; at: number } | null,
+  to: number,
+  now: number,
+  live: boolean,
+  step: number,
+): boolean {
+  if (last === null || last.to !== to) return true;
+  return live && now - last.at >= Math.min(MOST_WAIT, Math.max(LEAST_WAIT, step));
+}

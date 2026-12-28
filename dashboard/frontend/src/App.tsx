@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useState, type ReactElement } from "react";
 import { EpochCard, ClusterCard, TransactionsCard } from "./components/cards";
 import { Header } from "./components/Header";
 import { CachesCard } from "./components/CachesCard";
@@ -15,10 +15,12 @@ import { GossipPage } from "./components/GossipPage";
 import { AskPage } from "./components/AskPage";
 import { ClusterPage } from "./components/ClusterPage";
 import { GossipStakeCard } from "./components/GossipStakeCard";
+import { ExpandPanel } from "./components/ExpandPanel";
 import { MissesPanel } from "./components/MissesPanel";
 import { SlotStrip } from "./components/SlotStrip";
 import { useHosted, useViewerKeysAllowed } from "./askHosted";
 import { tabShown, useAskModel } from "./askModel";
+import type { Expandable } from "./expand";
 import { HOME, plainClick, routeAddress, useRoute, type Page } from "./route";
 import { useRewindGeneration, useStore } from "./useStore";
 import { pageTitle } from "./title";
@@ -33,6 +35,8 @@ export function App(): ReactElement {
   const page = route.page;
   // The schedule gathers turns as they pass, so a move back starts it afresh.
   const generation = useRewindGeneration();
+
+  const onExpand = useCallback((expand: Expandable | null) => go({ ...HOME, expand }, true), [go]);
 
   useEffect(() => {
     document.title = pageTitle(name, identity, cluster);
@@ -57,7 +61,7 @@ export function App(): ReactElement {
             Disconnected from the validator. Retrying…
           </div>
         )}
-        {page === "overview" && <Overview />}
+        {page === "overview" && <Overview expand={route.expand} onExpand={onExpand} />}
         {page === "slots" && (
           <SlotDetailsPage
             slot={route.slot}
@@ -92,10 +96,17 @@ export function App(): ReactElement {
   );
 }
 
-function Overview() {
+function Overview({
+  expand,
+  onExpand,
+}: {
+  expand: Expandable | null;
+  onExpand: (expand: Expandable | null) => void;
+}) {
   // Open for this visit only: a list of a hundred rows is not a place to
   // come back to on a reload.
   const [missesOpen, setMissesOpen] = useState(false);
+  const onCollapse = useCallback(() => onExpand(null), [onExpand]);
   return (
     <>
       <StartupCard />
@@ -108,12 +119,13 @@ function Overview() {
       {missesOpen && <MissesPanel onClose={() => setMissesOpen(false)} />}
       <GossipStakeCard />
       <div className="grid">
-        <NetworkCard />
+        <NetworkCard onExpand={() => onExpand("network")} />
         <IngestCard />
       </div>
       <HostCard />
       <BlockLifeCard />
-      <ReplayCard />
+      <ReplayCard onExpand={() => onExpand("replay")} />
+      {expand !== null && <ExpandPanel key={expand} panel={expand} onClose={onCollapse} />}
       <CachesCard />
       <TpuPathCard />
     </>

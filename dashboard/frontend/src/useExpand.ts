@@ -1,0 +1,110 @@
+import { useEffect, useState } from "react";
+import { hostTrack, isDue, PANELS, slotTrack, spanAt, type Expandable, type ChartWindow, type Track } from "./expand";
+import type { HostRange, SlotChart } from "./types";
+import { useRequests, useRewindGeneration, useStoreInstance } from "./useStore";
+
+const TICK_MS = 2_000;
+
+/** What came of a request: its answer, a server without it, or none. */
+type Answer<T> = T | "unsupported" | "failed";
+
+export interface Drawn {
+  from: number;
+  to: number;
+  step: number;
+  /** One per figure, the machine's first; null where the window holds none. */
+  tracks: (Track | null)[];
+  host: Answer<HostRange> | null;
+  slots: Answer<SlotChart>;
+}
+
+export interface Expanded {
+  drawn: Drawn | null;
+  /** Another window or moment is being read while the last one stays drawn. */
+  moving: boolean;
+}
+
+/** A refusal comes back as a value without the series. */
+async function answered<T extends HostRange | SlotChart>(request: Promise<T | null>): Promise<Answer<T>> {
+  try {
+    const reply = await request;
+    return reply !== null && Array.isArray(reply.series) ? reply : "unsupported";
+  } catch {
+    return "failed";
+  }
+}
+
+const isAnswer = <T extends object>(answer: Answer<T> | null): answer is T => typeof answer === "object" && answer !== null;
+
+/** What a panel's expanded view draws, up to the moment the page shows, kept up while it is open. */
+export function useExpanded(panel: Expandable, window: ChartWindow): Expanded {
+  const live = useRequests();
+  const shown = useStoreInstance();
+  const generation = useRewindGeneration();
+  const [expanded, setExpanded] = useState<Expanded>({ drawn: null, moving: false });
+
+  useEffect(() => {
+    const { host, slots, top } = PANELS[panel];
+    const points = window.millis / window.step;
+    let stale = false;
+    let busy = false;
+    let asked = false;
+    let last: { to: number; at: number } | null = null;
+    setExpanded((was) => ({ ...was, moving: was.drawn !== null }));
+
+    const read = async (): Promise<void> => {
+      const offset = live.getClockOffset();
+      const tip = live.get("summary", "completed_slot");
+      if (busy || offset === null || tip === undefined || live.getConnection() !== "open") return;
+      const at = Date.now();
+      const { from, to } = spanAt(window, shown.now() - offset);
+      if (!isDue(last, to, at, shown.isLive(), window.step)) return;
+      busy = true;
+      asked = true;
+      const [hostAnswer, slotAnswer] = await Promise.all([
+        host.length === 0
+          ? null
+          : answered(live.request("host.range", { series: host.map(({ key }) => key), from, to, points })),
+        answered(
+          live.request("slot.chart", { series: slots.map(({ key }) => key), before: tip + 1, from, to, points, top }),
+        ),
+      ]);
+      busy = false;
+      if (stale) return;
+      const lost = slotAnswer === "failed" || hostAnswer === "failed";
+      // A lost connection is asked again on the next tick, and leaves what is drawn.
+      if (!lost) last = { to, at };
+      setExpanded((was) =>
+        lost && was.drawn !== null
+          ? was
+          : {
+              drawn: {
+                from,
+                to,
+                step: window.step,
+                tracks: [
+                  ...host.map((figure) => (isAnswer(hostAnswer) ? hostTrack(hostAnswer, figure) : null)),
+                  ...slots.map((figure) => (isAnswer(slotAnswer) ? slotTrack(slotAnswer, figure) : null)),
+                ],
+                host: hostAnswer,
+                slots: slotAnswer,
+              },
+              moving: false,
+            },
+      );
+    };
+    void read();
+    const timer = setInterval(() => void read(), TICK_MS);
+    // A page opened at this address mounts before its socket does, so the first read waits on the feed.
+    const unsubscribe = live.subscribe(() => {
+      if (!asked) void read();
+    });
+    return () => {
+      stale = true;
+      clearInterval(timer);
+      unsubscribe();
+    };
+  }, [live, shown, panel, window, generation]);
+
+  return expanded;
+}
