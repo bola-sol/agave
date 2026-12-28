@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { hostTrack, isDue, PANELS, slotTrack, spanAt, type Expandable, type ChartWindow, type Track } from "./expand";
+import { hostRequests, hostTrack, isDue, PANELS, slotTrack, spanAt, type Expandable, type ChartWindow, type Track } from "./expand";
 import type { HostRange, SlotChart } from "./types";
 import { useRequests, useRewindGeneration, useStoreInstance } from "./useStore";
 
@@ -34,6 +34,13 @@ async function answered<T extends HostRange | SlotChart>(request: Promise<T | nu
   }
 }
 
+/** One answer of several over the same window, or the first that is none. */
+function joined(answers: readonly Answer<HostRange>[]): Answer<HostRange> | null {
+  const ranges = answers.filter((answer): answer is HostRange => typeof answer === "object");
+  if (ranges.length < answers.length) return answers.find((answer) => typeof answer === "string") ?? null;
+  return ranges.length === 0 ? null : { ...ranges[0], series: ranges.flatMap(({ series }) => series) };
+}
+
 const isAnswer = <T extends object>(answer: Answer<T> | null): answer is T => typeof answer === "object" && answer !== null;
 
 /** What a panel's expanded view draws, up to the moment the page shows, kept up while it is open. */
@@ -62,9 +69,9 @@ export function useExpanded(panel: Expandable, window: ChartWindow): Expanded {
       busy = true;
       asked = true;
       const [hostAnswer, slotAnswer] = await Promise.all([
-        host.length === 0
-          ? null
-          : answered(live.request("host.range", { series: host.map(({ key }) => key), from, to, points })),
+        Promise.all(
+          hostRequests(host).map((series) => answered(live.request("host.range", { series, from, to, points }))),
+        ).then(joined),
         answered(
           live.request("slot.chart", { series: slots.map(({ key }) => key), before: tip + 1, from, to, points, top }),
         ),

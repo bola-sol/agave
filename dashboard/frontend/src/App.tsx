@@ -122,7 +122,7 @@ function Overview({
         <NetworkCard onExpand={() => onExpand("network")} />
         <IngestCard />
       </div>
-      <HostCard />
+      <HostCard onExpand={() => onExpand("machine")} />
       <BlockLifeCard />
       <ReplayCard onExpand={() => onExpand("replay")} />
       {expand !== null && <ExpandPanel key={expand} panel={expand} onClose={onCollapse} />}

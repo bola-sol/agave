@@ -3,9 +3,9 @@
 import { ceiling } from "./chart";
 import type { HostRange, SlotChart } from "./types";
 
-export type Expandable = "replay" | "network";
+export type Expandable = "replay" | "network" | "machine";
 
-export const EXPANDABLE: readonly Expandable[] = ["replay", "network"];
+export const EXPANDABLE: readonly Expandable[] = ["replay", "network", "machine"];
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -46,10 +46,23 @@ interface Panel {
 
 /** As the network card counts them. */
 const PER_MIB = 1 / 2 ** 20;
+const PER_GIB = 1 / 2 ** 30;
 
 const HOUR_WINDOW: ChartWindow = { label: "1 hour", millis: HOUR, step: 20 * SECOND };
 const SIX_HOURS: ChartWindow = { label: "6 hours", millis: 6 * HOUR, step: 2 * MINUTE };
 const REPLAY_QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 5 * SECOND };
+const HOST_QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 10 * SECOND };
+/** All the server holds of the machine's readings. */
+const TWO_DAYS: ChartWindow = { label: "2 days", millis: 48 * HOUR, step: 12 * MINUTE };
+
+const REPLAY_TIME: Figure = {
+  key: "replay",
+  label: "Replay time",
+  unit: "ms a block",
+  scale: 1 / 1_000,
+  tone: "good",
+  suffix: " ms",
+};
 
 export const PANELS: Record<Expandable, Panel> = {
   replay: {
@@ -58,7 +71,7 @@ export const PANELS: Record<Expandable, Panel> = {
     opens: REPLAY_QUARTER,
     host: [],
     slots: [
-      { key: "replay", label: "Replay time", unit: "ms a block", scale: 1 / 1_000, tone: "good", suffix: " ms" },
+      REPLAY_TIME,
       { key: "fill", label: "Time to full", unit: "ms a block", scale: 1, tone: "apricot", suffix: " ms" },
       { key: "compute", label: "Compute", unit: "million CU a block", scale: 1 / 1_000_000, tone: "lavender", suffix: "M" },
       { key: "transactions", label: "Transactions", unit: "a block", scale: 1, tone: "rose" },
@@ -67,7 +80,7 @@ export const PANELS: Record<Expandable, Panel> = {
   },
   network: {
     title: "Host network over time",
-    windows: [{ label: "15 min", millis: 15 * MINUTE, step: 10 * SECOND }, HOUR_WINDOW, SIX_HOURS],
+    windows: [HOST_QUARTER, HOUR_WINDOW, SIX_HOURS],
     opens: HOUR_WINDOW,
     host: [
       { key: "net_in", label: "In", unit: "MB a second", scale: PER_MIB, tone: "sky" },
@@ -75,6 +88,19 @@ export const PANELS: Record<Expandable, Panel> = {
       { key: "udp_drops", label: "Dropped packets", unit: "a second", scale: 1, tone: "lavender" },
     ],
     slots: [{ key: "repaired", label: "Repaired shreds", unit: "a block", scale: 1, tone: "rose" }],
+    top: 0,
+  },
+  machine: {
+    title: "Machine over time",
+    windows: [HOST_QUARTER, HOUR_WINDOW, SIX_HOURS, TWO_DAYS],
+    opens: SIX_HOURS,
+    host: [
+      { key: "cpu", label: "CPU busy", unit: "% of all cores", scale: 100, tone: "sky" },
+      { key: "memory", label: "Memory in use", unit: "GB", scale: PER_GIB, tone: "lavender" },
+      { key: "disk_busy", label: "Busiest disk", unit: "% busy", scale: 100, tone: "apricot" },
+      { key: "disk_used", label: "Fullest filesystem", unit: "% used", scale: 100, tone: "rose" },
+    ],
+    slots: [REPLAY_TIME],
     top: 0,
   },
 };
@@ -133,6 +159,17 @@ export function hostTrack(range: HostRange, figure: Figure): Track | null {
     average: real.reduce((sum, value) => sum + value, 0) / real.length,
     peak,
   };
+}
+
+/** The most figures one `host.range` answers. */
+const HOST_FIGURES = 3;
+
+/** The figures in as many requests as the server's limit takes. */
+export function hostRequests(figures: readonly Figure[]): string[][] {
+  const keys = figures.map(({ key }) => key);
+  return Array.from({ length: Math.ceil(keys.length / HOST_FIGURES) }, (_, index) =>
+    keys.slice(index * HOST_FIGURES, (index + 1) * HOST_FIGURES),
+  );
 }
 
 /** How far past the highest mean, or the usual step's highest, the axis reaches for a lone reading. */
