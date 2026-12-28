@@ -339,12 +339,14 @@ every five seconds while either is asked for and once a minute otherwise,
 `epoch.query` for a held epoch's schedule, `slot.range` for a run of slots
 out of the packed history, which holds an epoch, `host.range` for up to three
 of the host's readings over a window, out of two days kept in ten-second
-bins, `slot.search` for a page of
-the turns in it that match a leader's name or key, a slot number, this
+bins, `slot.chart` for up to five of the packed history's figures over a window,
+a mean, a highest block and its slot per step, with the blocks highest by the
+first of them, `slot.search` for a page of
+the turns in the history that match a leader's name or key, a slot number, this
 validator or a condition on their slots or leaders, down or up from a given
 slot or time, `slot.summary` for the same matches summed up overall and by
 leader client, `slot.future` for a page of the epoch's turns to come whose
-leader and slot match, all three answered off the async threads and one at a
+leader and slot match, all four answered off the async threads and one at a
 time,
 `peers.gossip` for every node in gossip, which the server gathers only while it
 is being asked for, `peers.leaders` for the client, version, address, country
