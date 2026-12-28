@@ -11,10 +11,12 @@ import {
   type PointerEvent,
   type ReactElement,
 } from "react";
-import { paths } from "../chart";
+import { bars, paths } from "../chart";
 import {
+  listed,
   panelOf,
   reach,
+  reachOfBars,
   reachOfLine,
   stepAt,
   valueText,
@@ -121,6 +123,7 @@ export const ExpandPanel = memo(function ExpandPanel({
     setChosen(next);
     setPick(null);
   };
+  const list = drawn !== null && typeof drawn.slots === "object" ? listed(panel, drawn.slots) : null;
   const shown = pick && drawn && pick.time >= drawn.from && pick.time < drawn.to ? pick : null;
 
   return (
@@ -188,17 +191,17 @@ export const ExpandPanel = memo(function ExpandPanel({
                 <span>{whenText(drawn.to)}</span>
               </div>
             </div>
-            {ranked && typeof drawn.slots === "object" && drawn.slots.top.length > 0 && (
+            {ranked && list !== null && list.rows.length > 0 && (
               <Ranked
                 heading={ranked.heading}
                 figures={ranked.figures}
-                keys={drawn.slots.series.map(({ key }) => key)}
-                blocks={drawn.slots.top}
+                keys={list.keys}
+                blocks={list.rows}
                 onPick={setPick}
               />
             )}
             <p className="expand-note">
-              Line: average of each step. Shade: up to the highest {host.length === 0 ? "block" : "second or block"} in it.
+              Line: average. Shade: highest.
               {panel.note && ` ${panel.note}`}
               {beginsText("Per-second readings", drawn.host, drawn)}
               {beginsText("Blocks held", drawn.slots, drawn)}
@@ -370,6 +373,10 @@ const TrackRow = memo(function TrackRow({
   const high = index === null ? null : track.high[index];
   const latest = latestOf(track.mean);
   const drawn = useMemo(() => {
+    if (figure.bars) {
+      const { top, cut } = reachOfBars(track);
+      return { top, cut, line: null, area: null, bars: bars(track.mean, top, WIDTH, HEIGHT) };
+    }
     const { top, cut } = figure.sol ? reachOfLine(track) : reach(track);
     const clipped = (values: readonly (number | null)[]): (number | null)[] =>
       values.map((value) => (value === null ? null : Math.min(value, top)));
@@ -378,6 +385,7 @@ const TrackRow = memo(function TrackRow({
       cut,
       line: paths(clipped(track.mean), top, WIDTH, HEIGHT).line,
       area: figure.sol ? null : paths(clipped(track.high), top, WIDTH, HEIGHT).area,
+      bars: null,
     };
   }, [figure, track]);
 
@@ -416,7 +424,7 @@ const TrackRow = memo(function TrackRow({
           <i>{pick === null ? "latest" : high === null ? "" : `to ${say(high)}`}</i>
         </span>
         <span className="expand-sub">
-          mean {say(track.average)} ·{" "}
+          {figure.bars ? `${say(track.mean.reduce<number>((sum, value) => sum + (value ?? 0), 0))} in all` : `mean ${say(track.average)}`} ·{" "}
           <button type="button" onClick={() => onPick({ time: track.peak.time, held: true, slot: track.peak.slot ?? undefined })}>
             highest {say(track.peak.value)}
           </button>
@@ -448,7 +456,8 @@ const TrackRow = memo(function TrackRow({
           <line className="chart-grid" x1={0} x2={WIDTH} y1={0.5} y2={0.5} />
           <line className="chart-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
           {drawn.area !== null && <path className="chart-area" d={drawn.area} />}
-          <path className="chart-line" d={drawn.line} />
+          {drawn.line !== null && <path className="chart-line" d={drawn.line} />}
+          {drawn.bars !== null && <path className="expand-bars" d={drawn.bars} />}
           {x !== null && <line className="chart-cross" x1={x} x2={x} y1={0} y2={HEIGHT} />}
           {x !== null && !first && <line className="chart-cross expand-cross-gap" x1={x} x2={x} y1={-14} y2={0} />}
         </svg>
@@ -462,7 +471,7 @@ const TrackRow = memo(function TrackRow({
   );
 });
 
-/** The window's highest blocks by the panel's ranking figure. `keys` is the order of each block's values. */
+/** The window's blocks the panel lists. `keys` is the order of each block's values. */
 function Ranked({
   heading,
   figures,

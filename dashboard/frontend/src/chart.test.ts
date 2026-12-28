@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ceiling, figure, paths } from "./chart";
+import { bars, ceiling, figure, paths } from "./chart";
 
 describe("figure", () => {
   it("keeps about three figures at any size", () => {
@@ -43,5 +43,12 @@ describe("paths", () => {
 
   it("is empty with no readings", () => {
     expect(paths([null, null], 100, 200, 100)).toEqual({ line: "", area: "" });
+  });
+});
+
+describe("bars", () => {
+  it("stands one in the middle of each step with something to show", () => {
+    expect(bars([4, 0, null, 8], 8, 400, 80)).toBe("M50.0,80V40.0M350.0,80V0.0");
+    expect(bars([0, null], 1, 400, 80)).toBe("");
   });
 });

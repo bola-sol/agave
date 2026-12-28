@@ -1544,6 +1544,19 @@ export interface SlotChart {
   }[];
   /** Highest first by the first series asked for. */
   top: TopBlock[];
+  /** Newest first, as many as `top` asks for; none unless `skipped` is among the series. */
+  skipped_turns: SkippedTurn[];
+}
+
+export interface SkippedTurn {
+  /** The first slot of the turn that was skipped. */
+  slot: number;
+  /** When the next block began to arrive. */
+  at: number;
+  skipped: number;
+  /** From the last shred of the block before to the first of the block after, or null where either
+   *  was not timed live. */
+  gap_ms: number | null;
 }
 
 export interface TopBlock {

@@ -106,7 +106,7 @@ function Overview({
   return (
     <>
       <StartupCard />
-      <SlotStrip />
+      <SlotStrip onExpand={() => onExpand("slots")} />
       <div className="grid is-three">
         <EpochCard missesOpen={missesOpen} onToggleMisses={() => setMissesOpen((was) => !was)} />
         <ClusterCard />

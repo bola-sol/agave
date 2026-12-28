@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXPANDABLE, hostRequests, hostTrack, isDue, panelOf, PANELS, reach, reachOfLine, slotKeys, slotTrack, spanAt, stepAt, valueText, type Track } from "./expand";
+import { EXPANDABLE, hostRequests, hostTrack, isDue, listed, panelOf, PANELS, reach, reachOfBars, reachOfLine, slotKeys, slotTrack, spanAt, stepAt, valueText, type Track } from "./expand";
 import type { HostRange, SlotChart } from "./types";
 
 const MOST_POINTS = 240;
@@ -21,7 +21,8 @@ const chart: SlotChart = {
     },
     { key: "fill", mean: [null, null, null], max: [null, null, null], max_slot: [null, null, null], average: null, peak: null },
   ],
-  top: [],
+  top: [{ slot: 6, at: 10_400, values: [32_000, null] }],
+  skipped_turns: [{ slot: 4, at: 10_900, skipped: 4, gap_ms: null }],
 };
 
 const range: HostRange = {
@@ -74,6 +75,11 @@ describe("panelOf", () => {
     expect(slotKeys(panelOf("transactions", true))).toEqual(["transactions", "failed", "fees", "tips", "compute"]);
   });
 
+  it("asks for the skips first, which pick each step's slot, and not for the figures of the list of turns", () => {
+    expect(slotKeys(panelOf("slots", true))).toEqual(["skipped", "repaired"]);
+    expect(hostRequests(PANELS.slots.host)).toEqual([["slot_time", "finality_from_leader", "behind_cluster"]]);
+  });
+
   it("leaves tips out where the validator does not know the tip accounts", () => {
     const panel = panelOf("transactions", false);
     expect(slotKeys(panel)).toEqual(["transactions", "failed", "fees", "compute"]);
@@ -88,6 +94,21 @@ describe("panelOf", () => {
       const tones = [...PANELS[name].host, ...PANELS[name].slots].map(({ tone }) => tone);
       expect(new Set(tones).size).toBe(tones.length);
     }
+  });
+});
+
+describe("listed", () => {
+  it("lists the skipped turns for the slots, and the highest blocks for the rest", () => {
+    expect(listed(PANELS.slots, chart)).toEqual({
+      keys: ["skipped", "gap_ms"],
+      rows: [{ slot: 4, at: 10_900, values: [4, null] }],
+    });
+    expect(listed(PANELS.replay, chart)).toEqual({ keys: ["replay", "fill"], rows: chart.top });
+  });
+
+  it("names each value of a row as the panel's figures do", () => {
+    const figures = PANELS.slots.ranked?.figures.map(({ key }) => key);
+    expect(listed(PANELS.slots, chart).keys).toEqual(figures);
   });
 });
 
@@ -171,6 +192,13 @@ describe("reachOfLine", () => {
     expect(reachOfLine(track([4, 5], [80, 7800]))).toEqual({ top: 5, cut: null });
     const mean = [...Array<number>(19).fill(5), 90];
     expect(reachOfLine(track(mean, mean))).toEqual({ top: 10, cut: 90 });
+  });
+});
+
+describe("reachOfBars", () => {
+  it("reaches the highest count, or one where there are none", () => {
+    expect(reachOfBars(track([0, 4, 60], [0, 4, 60]))).toEqual({ top: 100, cut: null });
+    expect(reachOfBars(track([0, 0], [0, 0]))).toEqual({ top: 1, cut: null });
   });
 });
 

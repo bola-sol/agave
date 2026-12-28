@@ -49,3 +49,15 @@ export function paths(
   close();
   return { line, area };
 }
+
+/** A stroke up from the base in the middle of each step that has something to show. */
+export function bars(values: readonly (number | null)[], top: number, width: number, height: number): string {
+  const step = width / values.length;
+  return values
+    .map((value, index) =>
+      value === null || value <= 0
+        ? ""
+        : `M${((index + 0.5) * step).toFixed(1)},${height}V${(height - (value / top) * height).toFixed(1)}`,
+    )
+    .join("");
+}

@@ -2094,9 +2094,17 @@ body {
   margin-bottom: -0.25em;
 }
 
-/* After the leader, which takes the head's spare room. */
-.slot-strip-leader + .fold-toggle {
-  margin-left: 0;
+/* Beside the leader where there is one, which takes the head's spare room. */
+.slot-strip-head > .expand-button {
+  margin-left: auto;
+}
+
+.slot-strip-leader + .expand-button {
+  margin-left: -4px;
+}
+
+.slot-strip-head > .expand-button + .fold-toggle {
+  margin-left: -6px;
 }
 
 .slot-strip-mine {
@@ -2109,7 +2117,7 @@ body {
 }
 
 /* Where the figures and the leader do not share a line, the figures go below it. */
-@container slot-strip (max-width: 860px) {
+@container slot-strip (max-width: 900px) {
   .slot-strip-head {
     flex-wrap: wrap;
     row-gap: 4px;
@@ -2122,7 +2130,7 @@ body {
 
   /* Whatever the head leaves beside "Slots", "Leader" and the toggle, where that is less than 30ch. */
   .slot-strip-leader-name {
-    max-width: calc(100cqw - 146px);
+    max-width: calc(100cqw - 177px);
   }
 }
 
@@ -12966,6 +12974,13 @@ body {
   fill: color-mix(in srgb, var(--tone) 28%, var(--panel));
 }
 
+.expand-bars {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+
 .expand-label .expand-swatch {
   display: inline-block;
   width: 8px;
@@ -13166,6 +13181,10 @@ button.expand-row:hover {
     margin-left: 44px;
   }
 
+  .expand-bars {
+    stroke-width: 2;
+  }
+
   .expand-row {
     grid-template-columns: max-content repeat(3, minmax(0, 1fr));
     gap: 2px 6px;
@@ -13186,6 +13205,11 @@ button.expand-row:hover {
 
   .expand-row > :nth-child(n + 4) {
     text-align: left;
+  }
+
+  /* The second of only two figures, whose name is long. */
+  .expand-row > :nth-child(5):last-child {
+    grid-column: 3 / -1;
   }
 
   .expand-row > [data-label]::before {

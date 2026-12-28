@@ -1,11 +1,11 @@
 /** The expanded view of a panel: its figures over a window, a chart each on one time axis. */
 
 import { ceiling, figure as amount } from "./chart";
-import type { HostRange, SlotChart } from "./types";
+import type { HostRange, SlotChart, TopBlock } from "./types";
 
-export type Expandable = "replay" | "network" | "machine" | "transactions";
+export type Expandable = "slots" | "replay" | "network" | "machine" | "transactions";
 
-export const EXPANDABLE: readonly Expandable[] = ["replay", "network", "machine", "transactions"];
+export const EXPANDABLE: readonly Expandable[] = ["slots", "replay", "network", "machine", "transactions"];
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -30,6 +30,8 @@ export interface Figure {
   /** A sum of SOL, far below one but for the odd block that pays hundreds of times the rest: shown to
    *  three figures, and drawn as the average alone, which the highest blocks would flatten. */
   sol?: boolean;
+  /** A count per step, most of them nought, drawn as bars. */
+  bars?: boolean;
   /** Its heading in the list of blocks, where the label alone would lack its unit. */
   column?: string;
   /** What follows the figure where its unit is not beside it. */
@@ -38,6 +40,8 @@ export interface Figure {
 
 /** The blocks listed, highest first by the first of `figures`, which also picks each step's block. */
 interface Ranked {
+  /** Lists the latest skipped turns instead, each step's slot being its first one skipped. */
+  turns?: boolean;
   count: number;
   heading: string;
   /** Said before the slot of a step's highest block. */
@@ -68,6 +72,7 @@ const HOUR_WINDOW: ChartWindow = { label: "1 hour", millis: HOUR, step: 20 * SEC
 const SIX_HOURS: ChartWindow = { label: "6 hours", millis: 6 * HOUR, step: 2 * MINUTE };
 const REPLAY_QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 5 * SECOND };
 const HOST_QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 10 * SECOND };
+const DAY: ChartWindow = { label: "1 day", millis: 24 * HOUR, step: 6 * MINUTE };
 /** All the server holds of the once-a-second readings. */
 const TWO_DAYS: ChartWindow = { label: "2 days", millis: 48 * HOUR, step: 12 * MINUTE };
 
@@ -115,7 +120,39 @@ const TIPS: Figure = {
   column: "Tips, SOL",
 };
 
+const REPAIRED: Figure = {
+  key: "repaired",
+  label: "Repaired shreds",
+  unit: "a block",
+  scale: 1,
+  tone: "rose",
+};
+
 export const PANELS: Record<Expandable, Panel> = {
+  slots: {
+    title: "Slots over time",
+    windows: [HOUR_WINDOW, SIX_HOURS, DAY],
+    opens: DAY,
+    host: [
+      { key: "slot_time", label: "Slot time", unit: "ms a slot", scale: 1 / 1_000_000, tone: "good" },
+      { key: "finality_from_leader", label: "Leader to finalized here", unit: "ms", scale: 1 / 1_000, tone: "sky" },
+      { key: "behind_cluster", label: "Behind the cluster", unit: "blocks", scale: 1, tone: "lavender" },
+    ],
+    slots: [
+      { key: "skipped", label: "Skipped", unit: "slots", scale: 1, tone: "bad", bars: true },
+      { ...REPAIRED, tone: "apricot" },
+    ],
+    ranked: {
+      turns: true,
+      count: 5,
+      heading: "Latest skipped turns in this window",
+      here: "skipped here: ",
+      figures: [
+        { key: "skipped", label: "Skipped", unit: "slots", scale: 1, tone: "bad", suffix: " of 4" },
+        { key: "gap_ms", label: "Time without a block", unit: "ms", scale: 1, tone: "good", suffix: " ms" },
+      ],
+    },
+  },
   replay: {
     title: "Replay over time",
     windows: [{ label: "5 min", millis: 5 * MINUTE, step: 2 * SECOND }, REPLAY_QUARTER, HOUR_WINDOW, SIX_HOURS],
@@ -138,7 +175,7 @@ export const PANELS: Record<Expandable, Panel> = {
       { key: "net_out", label: "Out", unit: "MB a second", scale: PER_MIB, tone: "apricot" },
       { key: "udp_drops", label: "Dropped packets", unit: "a second", scale: 1, tone: "lavender" },
     ],
-    slots: [{ key: "repaired", label: "Repaired shreds", unit: "a block", scale: 1, tone: "rose" }],
+    slots: [REPAIRED],
     ranked: null,
   },
   machine: {
@@ -192,9 +229,20 @@ export function panelOf(key: Expandable, hasTips: boolean): Panel {
   return key === "transactions" && !hasTips ? UNTIPPED : PANELS[key];
 }
 
-/** What `slot.chart` is asked for: the ranking figure first, then every other one shown, each once. */
+/** What `slot.chart` is asked for: the ranking figure or the skips first, then every other one shown, each once. */
 export function slotKeys({ ranked, slots }: Panel): string[] {
-  return [...new Set([...(ranked?.figures ?? []), ...slots].map(({ key }) => key))];
+  const listed = ranked === null || ranked.turns ? [] : ranked.figures;
+  return [...new Set([...listed, ...slots].map(({ key }) => key))];
+}
+
+/** What the panel lists of an answer, and the figure each value of a row is. */
+export function listed({ ranked }: Panel, chart: SlotChart): { keys: string[]; rows: TopBlock[] } {
+  return ranked?.turns
+    ? {
+        keys: ["skipped", "gap_ms"],
+        rows: chart.skipped_turns.map(({ slot, at, skipped, gap_ms }) => ({ slot, at, values: [skipped, gap_ms] })),
+      }
+    : { keys: chart.series.map(({ key }) => key), rows: chart.top };
 }
 
 /** A value already in the figure's unit, as the charts and the list print it. */
@@ -298,6 +346,11 @@ export function reach(track: Track): { top: number; cut: number | null } {
 /** The axis of a line drawn alone. */
 export function reachOfLine({ mean }: Track): { top: number; cut: number | null } {
   return axis(Math.max(...mean.map((value) => value ?? 0)), usual(mean) * HIGH_REACH);
+}
+
+/** The axis of counts drawn as bars, none of them cut. */
+export function reachOfBars({ peak }: Track): { top: number; cut: number | null } {
+  return { top: ceiling(peak.value), cut: null };
 }
 
 /** The step holding `time`, or null where the steps do not cover it. */

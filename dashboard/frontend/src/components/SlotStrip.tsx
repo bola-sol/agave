@@ -15,6 +15,7 @@ import { barHeight } from "../slotScale";
 import type { SlotEntry, SlotLevel } from "../types";
 import { useStore } from "../useStore";
 import { useAlpenglow } from "../consensus";
+import { ExpandButton } from "./ExpandPanel";
 import { Logo } from "./Logo";
 import { Explain, PeakLine } from "./primitives";
 
@@ -59,7 +60,7 @@ export function markerTip(explanation: string, slot: number | undefined): string
   return slot === undefined ? explanation : `${explanation}: ${count(slot)}`;
 }
 
-export function SlotStrip(): ReactElement {
+export function SlotStrip({ onExpand }: { onExpand: () => void }): ReactElement {
   const store = useStore();
   const alpenglow = useAlpenglow();
   const processed = store.get("summary", "completed_slot");
@@ -245,6 +246,7 @@ export function SlotStrip(): ReactElement {
           over the last minute
         </span>
         {newest && <StripLeader mine={newest.mine} leader={store.leaderOf(newest.slot, newest.mine)} />}
+        <ExpandButton title="Slots" onExpand={onExpand} />
         <button type="button" className="fold-toggle" aria-expanded={!folded} onClick={toggleFolded}>
           {folded ? "open" : "fold"}
         </button>
