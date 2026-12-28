@@ -2080,6 +2080,9 @@ mod tests {
         let reply = ask(r#"{"series":["replay"],"before":9,"from":1,"to":3,"points":2}"#).await;
         assert!(reply.contains(r#""id":31"#), "{reply}");
         assert!(reply.contains(r#""mean":[null,null]"#), "{reply}");
+        let reply = ask(r#"{"series":["skipped"],"before":9,"from":1,"to":3,"points":2}"#).await;
+        assert!(reply.contains(r#""key":"skipped""#), "{reply}");
+        assert!(reply.contains(r#""skipped_turns":[]"#), "{reply}");
         for params in [
             r#"{"series":["swap"],"before":9,"from":1,"to":3,"points":2}"#,
             r#"{"series":[],"before":9,"from":1,"to":3,"points":2}"#,
