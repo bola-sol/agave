@@ -249,7 +249,7 @@ describe("slots", () => {
     expect(store.getLeaderRevision()).toBeGreaterThan(before);
   });
 
-  it("asks about an epoch it has no schedule for only once", async () => {
+  it("asks again about an epoch the validator had no schedule for", async () => {
     const { store, sent } = connected();
 
     const loading = store.loadEpoch(1);
@@ -257,8 +257,29 @@ describe("slots", () => {
     store.apply({ topic: "epoch", key: "query", id, value: null });
     await loading;
 
-    await store.loadEpoch(1);
+    void store.loadEpoch(1);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("asks once for an epoch wanted again before its answer", () => {
+    const { store, sent } = connected();
+    void store.loadEpoch(1);
+    void store.loadEpoch(1);
     expect(sent).toHaveLength(1);
+  });
+
+  it("fetches each past epoch a slot reaches back over, two at most", () => {
+    const asked = (slot: number): number[] => {
+      const { store, sent } = connected();
+      store.apply(envelope("epoch", "new", epoch(7, 700, 100, "NOW")));
+      void store.loadEpochsFrom(slot);
+      return sent.map((text) => (JSON.parse(text) as { params: { epoch: number } }).params.epoch);
+    };
+    expect(asked(700)).toEqual([]);
+    expect(asked(699)).toEqual([6]);
+    expect(asked(600)).toEqual([6]);
+    expect(asked(599)).toEqual([6, 5]);
+    expect(asked(100)).toEqual([6, 5]);
   });
 
   it("names a leader the peer table does not reach, once the table is fetched", async () => {

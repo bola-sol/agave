@@ -103,6 +103,9 @@ const MAX_THREAD_SAMPLES = 60;
  *  every frame starved message handling and left the page seconds behind the feed. */
 const RENDER_INTERVAL_MS = 150;
 
+/** Past epochs the validator answers with a schedule for, `EPOCHS_KEPT` less the current one. */
+const PAST_EPOCHS = 2;
+
 export type ConnectionState = "connecting" | "open" | "closed";
 
 /** A request sent to the validator and not yet answered. The server answers
@@ -157,9 +160,10 @@ export class Store {
   private ours: LeaderRef = NO_LEADER;
   /** Names and icons for the whole cluster, empty until `loadDisplays`. */
   private displays = new Map<string, { name: string | null; icon: string | null }>();
-  /** Epochs other than the current one, fetched on demand. `null` for one the
-   *  validator no longer holds, remembered so it is asked once. */
-  private epochs = new Map<number, EpochInfo | null>();
+  /** Epochs other than the current one, fetched on demand. */
+  private epochs = new Map<number, EpochInfo>();
+  /** Epochs asked for and not yet answered. */
+  private epochsAsked = new Map<number, Promise<void>>();
   /** Bumped whenever a leader could newly resolve, for memos over resolved
    *  leaders. */
   private leaderRevision = 0;
@@ -287,15 +291,33 @@ export class Store {
    *  which is when `leaderOf` can answer differently for other validators. */
   getLeaderRevision = (): number => this.leaderRevision;
 
-  /** Fetches an epoch's schedule, once. Only the current one is pushed. */
+  /** Fetches an epoch's schedule unless it is held or on its way. Only the current one is pushed. */
   async loadEpoch(epoch: number): Promise<void> {
     if (this.upstream) return this.upstream.loadEpoch(epoch);
     if (this.epochs.has(epoch)) return;
+    let asked = this.epochsAsked.get(epoch);
+    if (asked === undefined) {
+      asked = this.fetchEpoch(epoch).finally(() => this.epochsAsked.delete(epoch));
+      this.epochsAsked.set(epoch, asked);
+    }
+    return asked;
+  }
+
+  private async fetchEpoch(epoch: number): Promise<void> {
     const record = await this.request("epoch.query", { epoch });
-    // Held even when nothing came back, so an epoch the validator has no
-    // schedule for is asked about once rather than on every search.
-    this.epochs.set(epoch, record ?? null);
-    if (record) this.tablesChanged();
+    // One not held yet may be once the validator has read its recording back.
+    if (!record) return;
+    this.epochs.set(epoch, record);
+    this.tablesChanged();
+  }
+
+  /** Fetches the schedules of the past epochs from the one holding `slot` on. */
+  async loadEpochsFrom(slot: number): Promise<void> {
+    const current = this.upstream ? this.upstream.get("epoch", "new") : this.get("epoch", "new");
+    if (current === undefined || current.slots_in_epoch <= 0) return;
+    const reach = Math.ceil((current.start_slot - slot) / current.slots_in_epoch);
+    const back = Math.min(PAST_EPOCHS, current.epoch, Math.max(0, reach));
+    await Promise.all(Array.from({ length: back }, (_, index) => this.loadEpoch(current.epoch - 1 - index)));
   }
 
   /** A fetched table landed, which both this store and its past view resolve leaders from. */
@@ -336,7 +358,6 @@ export class Store {
     const here = leaderAt(this.get("epoch", "new"), slot);
     if (here !== null) return here;
     for (const past of this.shared().epochs.values()) {
-      if (past === null) continue;
       const there = leaderAt(past, slot);
       if (there !== null) return there;
     }

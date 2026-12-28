@@ -25,7 +25,7 @@ use {
         validator_info::{self, ValidatorInfoCache},
         versions,
     },
-    serde::Serialize,
+    serde::{Deserialize, Serialize},
     solana_clock::{Epoch, Slot},
     solana_gossip::{cluster_info::ClusterInfo, contact_info::ContactInfo},
     solana_leader_schedule::NUM_CONSECUTIVE_LEADER_SLOTS,
@@ -321,7 +321,10 @@ struct Heard {
     country: Option<&'static str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// This epoch and the two before it, as far back as two days of slots reach.
+pub const EPOCHS_KEPT: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EpochInfo {
     pub epoch: Epoch,
     pub start_slot: Slot,
@@ -354,6 +357,37 @@ impl EpochInfo {
             .flat_map(|(first, _)| (first..).take(stride))
             .collect()
     }
+}
+
+/// The epochs to answer from, oldest first: the last of `records` and those that run up to it
+/// unbroken, our slots in each by who `me` is now. Of two records of an epoch the later stands,
+/// unless only the earlier has turns.
+fn kept_epochs(records: Vec<EpochInfo>, me: &Pubkey) -> Vec<EpochInfo> {
+    let Some(newest) = records.last().map(|record| record.epoch) else {
+        return records;
+    };
+    let mut by_epoch: BTreeMap<Epoch, EpochInfo> = BTreeMap::new();
+    for record in records {
+        if !record.turns.is_empty() || !by_epoch.contains_key(&record.epoch) {
+            by_epoch.insert(record.epoch, record);
+        }
+    }
+    let mut kept: VecDeque<EpochInfo> = VecDeque::with_capacity(EPOCHS_KEPT);
+    for (epoch, mut record) in by_epoch.into_iter().rev() {
+        if epoch > newest {
+            continue;
+        }
+        let joins = kept.front().is_none_or(|next| {
+            epoch.checked_add(1) == Some(next.epoch)
+                && record.end_slot.checked_add(1) == Some(next.start_slot)
+        });
+        if !joins || kept.len() == EPOCHS_KEPT {
+            break;
+        }
+        record.my_leader_slots = record.slots_led_by(me);
+        kept.push_front(record);
+    }
+    kept.into()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1808,6 +1842,14 @@ impl Collector {
         }
     }
 
+    /// Puts the schedules a recording held behind those derived this run.
+    fn hold_read_back_epochs(&self, mut records: Vec<EpochInfo>) {
+        let me = self.ctx.identity();
+        let mut archive = self.epochs.write().unwrap();
+        records.append(&mut archive);
+        *archive = kept_epochs(records, &me);
+    }
+
     /// Merges what the rewind log held of ours once read, and returns whether any block was added.
     /// Kept: blocks older than the ledger, rooted ones, and those above the root, checked later.
     fn merge_refill(&mut self, root: Slot) -> bool {
@@ -1827,9 +1869,11 @@ impl Collector {
             costs,
             fees,
             unsettled,
+            epochs,
             ..
         } = refilled;
         self.unsettled.extend(unsettled);
+        self.hold_read_back_epochs(epochs);
         let read = blocks.len();
         let blockstore = &self.ctx.blockstore;
         let lowest = blockstore.lowest_slot();
@@ -2154,21 +2198,18 @@ impl Collector {
             };
             let known = !current.turns.is_empty();
 
-            // The previous epoch, kept for the server rather than sent: half a megabyte, wanted
+            // Past epochs are kept for the server rather than sent: half a megabyte each, wanted
             // only by a page reading back across the boundary.
             let previous = epoch
                 .checked_sub(1)
                 .map(|before| self.epoch_record(bank, before))
-                .filter(|record| !record.turns.is_empty())
-                .map(|record| EpochInfo {
-                    my_leader_slots: record.slots_led_by(&me),
-                    ..record
-                });
+                .filter(|record| !record.turns.is_empty());
 
             let mut archive = self.epochs.write().unwrap();
-            archive.clear();
-            archive.extend(previous);
-            archive.push(current.clone());
+            let mut records = std::mem::take(&mut *archive);
+            records.extend(previous);
+            records.push(current.clone());
+            *archive = kept_epochs(records, &me);
             drop(archive);
 
             self.debounces.epoch.publish(&self.publisher, current);
@@ -3040,6 +3081,83 @@ mod tests {
             block_cost_limit: 0,
             account_cost_limit: 0,
         }
+    }
+
+    #[test]
+    fn test_epochs_are_kept_as_far_back_as_they_run_unbroken() {
+        let (us, them) = (Pubkey::new_unique(), Pubkey::new_unique());
+        let of = |epoch: Epoch| {
+            epoch_of(
+                epoch,
+                epoch.saturating_mul(8),
+                8,
+                &[them, us],
+                &[0, u16::from(epoch != 4)],
+            )
+        };
+        let numbers = |records| -> Vec<Epoch> {
+            kept_epochs(records, &us)
+                .iter()
+                .map(|record| record.epoch)
+                .collect()
+        };
+        assert_eq!(numbers(vec![of(2), of(3), of(4), of(5)]), [3, 4, 5]);
+        assert_eq!(numbers(vec![of(3), of(5)]), [5], "4 is missing");
+        assert_eq!(numbers(vec![of(6), of(4), of(5)]), [4, 5], "5 is this one");
+        let elsewhere = EpochInfo {
+            end_slot: 38,
+            ..of(4)
+        };
+        assert_eq!(numbers(vec![elsewhere, of(5)]), [5], "does not reach 5");
+        assert!(kept_epochs(Vec::new(), &us).is_empty());
+
+        let ours: Vec<Vec<Slot>> = kept_epochs(vec![of(3), of(4), of(5)], &us)
+            .into_iter()
+            .map(|record| record.my_leader_slots)
+            .collect();
+        assert_eq!(
+            ours,
+            [vec![28, 29, 30, 31], vec![], vec![44, 45, 46, 47]],
+            "by who we are now"
+        );
+    }
+
+    #[test]
+    fn test_a_record_without_turns_does_not_replace_one_with_them() {
+        let us = Pubkey::new_unique();
+        let known = epoch_of(4, 32, 8, &[us], &[0, 0]);
+        let blank = epoch_of(4, 32, 8, &[], &[]);
+        let kept = kept_epochs(vec![known.clone(), blank], &us);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].turns, known.turns);
+    }
+
+    #[test]
+    fn test_schedules_read_back_stand_behind_the_ones_derived() {
+        let harness = fixture();
+        let mut collector = harness.collector();
+        collector.tick();
+        let derived = harness.epochs.read().unwrap().clone();
+        let current = derived.last().unwrap().clone();
+        let stale = EpochInfo {
+            leaders: vec!["someone else".into()],
+            ..current.clone()
+        };
+        let later = EpochInfo {
+            epoch: current.epoch.saturating_add(1),
+            start_slot: current.end_slot.saturating_add(1),
+            ..stale.clone()
+        };
+        let (sender, receiver) = crossbeam_channel::bounded(1);
+        collector.refill_from(receiver);
+        sender
+            .send(Refilled {
+                epochs: vec![stale, later],
+                ..Refilled::default()
+            })
+            .unwrap();
+        collector.merge_refill(0);
+        assert_eq!(*harness.epochs.read().unwrap(), derived);
     }
 
     #[test]

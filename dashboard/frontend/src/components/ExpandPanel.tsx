@@ -194,7 +194,7 @@ export const ExpandPanel = memo(function ExpandPanel({
                 <span>{whenText(drawn.to)}</span>
               </div>
             </div>
-            {panel.skips && answer?.skips && <Skips skips={answer.skips} onPick={setPick} />}
+            {panel.skips && answer?.skips && <Skips skips={answer.skips} partHeld={isPartHeld(answer, drawn)} onPick={setPick} />}
             {ranked && answer !== null && answer.top.length > 0 && (
               <Ranked
                 heading={ranked.heading}
@@ -217,29 +217,32 @@ export const ExpandPanel = memo(function ExpandPanel({
   );
 });
 
-/** Asks for the names of leaders outside the peer table, and for the previous epoch's schedule where
- *  the window reaches into it, and draws again once either lands. */
+/** Asks for the names of leaders outside the peer table, and for the schedules of the past
+ *  epochs the window reaches into, and draws again once either lands. */
 function useLeaders(drawn: Drawn | null): void {
   const live = useRequests();
   useStoreValue((store) => store.getLeaderRevision());
-  const epoch = live.get("epoch", "new");
+  const epoch = live.get("epoch", "new")?.epoch;
   const oldest = drawn !== null && typeof drawn.slots === "object" ? drawn.slots.first_slot.find((slot) => slot !== null) : null;
-  const before = epoch !== undefined && oldest != null && oldest < epoch.start_slot ? epoch.epoch - 1 : null;
   useEffect(() => {
     void live.loadDisplays().catch(() => undefined);
   }, [live]);
   useEffect(() => {
     // Without an answer the leaders stay unnamed.
-    if (before !== null) live.loadEpoch(before).catch(() => undefined);
-  }, [live, before]);
+    if (oldest != null) live.loadEpochsFrom(oldest).catch(() => undefined);
+  }, [live, oldest, epoch]);
 }
 
-/** Said where a window reaches back past what is held by over a thirtieth of its length, more than an
+/** Whether a window reaches back past what is held by over a thirtieth of its length, more than an
  *  epoch's varies with the pace of slots. */
+function isPartHeld({ held_from }: { held_from: number | null }, { from, to }: Drawn): boolean {
+  return held_from !== null && held_from > from + (to - from) / 30;
+}
+
 function beginsText(what: string, answer: Drawn["host"], drawn: Drawn): string {
   if (answer === null || typeof answer === "string" || answer.held_from === null) return "";
   if (answer.held_from >= drawn.to) return ` ${what} begin after this window, at ${whenText(answer.held_from)}.`;
-  return answer.held_from > drawn.from + (drawn.to - drawn.from) / 30 ? ` ${what} begin at ${whenText(answer.held_from)}.` : "";
+  return isPartHeld(answer, drawn) ? ` ${what} begin at ${whenText(answer.held_from)}.` : "";
 }
 
 function whenText(millis: number): string {
@@ -569,7 +572,15 @@ function RankedRow({
 }
 
 /** Our own skipped turns, then the leaders who skipped most while they were making blocks. */
-function Skips({ skips: { slots, own, leaders, down }, onPick }: { skips: SkipReport; onPick: OnPick }): ReactElement {
+function Skips({
+  skips: { slots, own, leaders, down },
+  partHeld,
+  onPick,
+}: {
+  skips: SkipReport;
+  partHeld: boolean;
+  onPick: OnPick;
+}): ReactElement {
   const store = useStoreInstance();
   return (
     <>
@@ -578,7 +589,7 @@ function Skips({ skips: { slots, own, leaders, down }, onPick }: { skips: SkipRe
         {own.listed.map((turn) => (
           <OwnTurn key={turn.slot} turn={turn} onPick={onPick} />
         ))}
-        {own.skipped === 0 && <p className="skip-none">{noneText(own.turns)}</p>}
+        {own.skipped === 0 && <p className="skip-none">{noneText(own.turns, partHeld)}</p>}
         {own.skipped > own.listed.length && (
           <p className="skip-none">
             The latest {own.listed.length} of {count(own.skipped)}.
@@ -622,7 +633,11 @@ function Skips({ skips: { slots, own, leaders, down }, onPick }: { skips: SkipRe
   );
 }
 
-function noneText(turns: number): string {
+function noneText(turns: number, partHeld: boolean): string {
+  if (partHeld) {
+    if (turns === 0) return "No turns of yours held.";
+    return turns === 1 ? "The one turn held was not skipped." : `None of the ${count(turns)} turns held was skipped.`;
+  }
   if (turns === 0) return "You had no turns in this window.";
   return turns === 1 ? "Your one turn in this window was not skipped." : `None of your ${count(turns)} turns in this window.`;
 }

@@ -820,7 +820,7 @@ async fn answer_search(
         ..
     } = handles.clone();
     let found = spawn_blocking(move || {
-        // Held for the scan; the collector writes the epoch records once an epoch.
+        // Held for the scan; the collector seldom writes the epoch records.
         let epochs = epochs.read().ok()?;
         let leaders = &replies.leader_traits;
         Some(match scan {
