@@ -5,7 +5,7 @@ use {
     crate::{
         collect::IN_STEP_SLOTS,
         history::{PACKED_SLOTS, ReadBack},
-        host_history::HostHistory,
+        host_history::{HostHistory, Levels},
         metrics_tap::{SlotCost, SlotWaterfall, keep_newest},
         produced::{BlockFees, MAX_HELD_BLOCKS, ProducedBlock},
         rewind_log::RewindLog,
@@ -90,6 +90,8 @@ pub struct SlotFill {
     started: Option<u64>,
     catching_up: bool,
     caught: bool,
+    /// As last recorded in the run.
+    levels: Levels,
     /// Slot entries read.
     pub entries: usize,
 }
@@ -102,6 +104,7 @@ impl SlotFill {
             started: None,
             catching_up: false,
             caught: false,
+            levels: Levels::default(),
             entries: 0,
         }
     }
@@ -112,13 +115,19 @@ impl SlotFill {
             self.run = self.run.wrapping_add(1);
             self.catching_up = false;
             self.caught = false;
+            self.levels = Levels::default();
         }
     }
 
     fn note_behind(&mut self, behind: Option<u64>) {
+        self.levels.behind_cluster = behind;
         if !self.caught && behind.is_some_and(|slots| slots > IN_STEP_SLOTS) {
             self.catching_up = true;
         }
+    }
+
+    fn levels(&self) -> Levels {
+        self.levels.once_caught_up(self.catching_up)
     }
 
     fn note_caught(&mut self) {
@@ -177,12 +186,20 @@ impl Refilled {
             "behind_cluster" => {
                 parse(value).map(|behind: Option<u64>| self.fill().note_behind(behind))
             }
+            "observed_slot_duration_nanos" => {
+                parse(value).map(|nanos| self.fill().levels.slot_time_nanos = nanos)
+            }
+            "finality_from_leader_micros" => {
+                parse(value).map(|micros| self.fill().levels.finality_from_leader_micros = micros)
+            }
             "caught_up_time_nanos" => parse(value).map(|_: u64| self.fill().note_caught()),
-            "host" | "network" | "ingest_paths" | "tps_sample" => self
-                .host
-                .get_or_insert_with(HostHistory::new)
-                .note_recorded(at_ms, key, value, opening)
-                .and_then(|read| read.then_some(())),
+            "host" | "network" | "ingest_paths" | "tps_sample" => {
+                let levels = self.slots.as_ref().map(SlotFill::levels);
+                let host = self.host.get_or_insert_with(HostHistory::new);
+                host.set_levels(levels.unwrap_or_default());
+                host.note_recorded(at_ms, key, value, opening)
+                    .and_then(|read| read.then_some(()))
+            }
             "produced_block" => parse(value).map(|block: ProducedBlock| {
                 self.blocks.insert(block.slot, block);
             }),
@@ -649,6 +666,91 @@ mod tests {
             max[9] = Some(10.0);
             max
         });
+    }
+
+    /// The seconds named, each with a reading of the host after what `publish` sends for it.
+    fn host_seconds(
+        publisher: &Publisher,
+        step: &mut dyn FnMut(),
+        seconds: std::ops::Range<u64>,
+        mut publish: impl FnMut(u64),
+    ) {
+        for second in seconds {
+            publish(second);
+            let host = serde_json::json!({ "load_one": second as f64 + 1.0 });
+            publisher.publish(TOPIC_SUMMARY, "host", &host);
+            step();
+        }
+    }
+
+    type Points = Vec<Option<f32>>;
+
+    fn behind(refilled: &Refilled, from: u64, bins: u64) -> (Points, Points) {
+        let to = from.saturating_add(bins.saturating_mul(10_000));
+        let keys = [crate::host_history::SeriesKey::BehindCluster];
+        let host = refilled.host.as_ref().unwrap();
+        let mut range = host.range(&keys, from, to, bins as usize);
+        let series = range.series.remove(0);
+        (series.mean, series.max)
+    }
+
+    #[test]
+    fn test_levels_recorded_on_change_are_weighted_by_time() {
+        let dir = tempfile::tempdir().unwrap();
+        // The first step is taken before `publish`, so ten readings fill the second bin.
+        let refilled = record_from(dir.path(), 1_009_000, |publisher, step| {
+            host_seconds(publisher, step, 0..10, |second| {
+                if second == 0 {
+                    publisher.publish(TOPIC_SUMMARY, "behind_cluster", &Some(1u64));
+                }
+                if second == 8 {
+                    publisher.publish(TOPIC_SUMMARY, "behind_cluster", &Some(4u64));
+                }
+            });
+        });
+        assert_eq!(
+            behind(&refilled, 1_010_000, 1),
+            (vec![Some(1.6)], vec![Some(4.0)])
+        );
+        assert_eq!(refilled.unread, 0);
+    }
+
+    #[test]
+    fn test_an_opening_copy_sets_levels_without_counting_them() {
+        let mut refilled = Refilled::default();
+        let host = format!(r#"{PREFIX}host{VALUE}{{"load_one":1.0}}}}"#);
+        refilled.apply(&format!("1000000 {PREFIX}behind_cluster{VALUE}3}}"), true);
+        refilled.apply(&format!("1000000 {host}"), true);
+        assert_eq!(behind(&refilled, 1_000_000, 1).0, [None]);
+        refilled.apply(&format!("1001000 {host}"), false);
+        assert_eq!(behind(&refilled, 1_000_000, 1).0, [Some(3.0)]);
+    }
+
+    #[test]
+    fn test_a_new_run_forgets_the_last_ones_levels_and_leaves_out_its_catching_up() {
+        let dir = tempfile::tempdir().unwrap();
+        record_from(dir.path(), 1_009_000, |publisher, step| {
+            publisher.publish(TOPIC_SUMMARY, "startup_time_nanos", &1u64);
+            publisher.publish(TOPIC_SUMMARY, "behind_cluster", &Some(2u64));
+            host_seconds(publisher, step, 0..10, |_| {});
+        });
+        let refilled = record_from(dir.path(), 1_109_000, |publisher, step| {
+            publisher.publish(TOPIC_SUMMARY, "startup_time_nanos", &2u64);
+            host_seconds(publisher, step, 0..30, |second| match second {
+                10 => publisher.publish(TOPIC_SUMMARY, "behind_cluster", &Some(900u64)),
+                20 => {
+                    publisher.publish(TOPIC_SUMMARY, "behind_cluster", &Some(1u64));
+                    publisher.publish(TOPIC_SUMMARY, "caught_up_time_nanos", &2u64);
+                }
+                _ => {}
+            });
+        });
+        assert_eq!(behind(&refilled, 1_010_000, 1).0, [Some(2.0)]);
+        assert_eq!(
+            behind(&refilled, 1_110_000, 3).0,
+            [None, None, Some(1.0)],
+            "nothing known, then catching up, then in step"
+        );
     }
 
     fn slot_entry(slot: Slot, level: crate::slots::SlotLevel, fees: Option<u64>) -> SlotEntry {

@@ -7,6 +7,7 @@ use {
         context::{DashboardContext, StartProgress},
         geoip,
         history::SlotHistory,
+        host_history::{HostHistory, Levels},
         meters::QuicPort,
         metrics_tap::{
             BundleLanding, MetricsTap, ShredFill, SlotCost, StageTimes, TapCounters,
@@ -619,6 +620,7 @@ pub struct Collector {
     totals: BTreeMap<Slot, Totals>,
     /// Failed transactions along the working fork, read by the meters for TPS.
     failed_total: Arc<AtomicU64>,
+    host_history: Arc<RwLock<HostHistory>>,
     /// Never applied to another validator's turn.
     commission_bps: Option<u16>,
     tips_residual: Option<u64>,
@@ -658,6 +660,7 @@ pub struct CollectorShared {
     pub startup: Arc<Mutex<StartupPublisher>>,
     pub metrics_tap: Arc<MetricsTap>,
     pub failed_total: Arc<AtomicU64>,
+    pub host_history: Arc<RwLock<HostHistory>>,
 }
 
 impl Collector {
@@ -678,6 +681,7 @@ impl Collector {
             startup,
             metrics_tap,
             failed_total,
+            host_history,
         } = shared;
         let now = Instant::now();
         Self {
@@ -740,6 +744,7 @@ impl Collector {
             frozen_banks,
             totals: BTreeMap::new(),
             failed_total,
+            host_history,
             overview_dirty: false,
             overview_retained_at: now.checked_sub(OVERVIEW_INTERVAL).unwrap_or(now),
             overview_unsent: false,
@@ -830,6 +835,7 @@ impl Collector {
         // From the working bank: the root trails the tip by the thirty-two slots it
         // takes to root.
         self.collect_identity_and_vote(&working_bank, behind_cluster);
+        self.hold_levels();
         self.collect_epoch(&working_bank, completed_height);
         self.debounces.consensus.publish(
             &self.publisher,
@@ -1031,6 +1037,30 @@ impl Collector {
         self.clock
             .mark_caught_up(self.trailed_cluster && !self.caught_cluster, completed);
         self.observe_slot_duration(root_bank, completed);
+    }
+
+    /// Hands the meters what was last published of the node's place in the cluster, to keep beside
+    /// their own readings.
+    fn hold_levels(&self) {
+        let levels = Levels {
+            slot_time_nanos: self
+                .debounces
+                .observed_slot_duration_nanos
+                .last()
+                .copied()
+                .flatten(),
+            finality_from_leader_micros: self
+                .debounces
+                .finality_from_leader_micros
+                .last()
+                .copied()
+                .flatten(),
+            behind_cluster: self.debounces.behind_cluster.last().copied().flatten(),
+        }
+        .once_caught_up(self.trailed_cluster && !self.caught_cluster);
+        if let Ok(mut history) = self.host_history.write() {
+            history.set_levels(levels);
+        }
     }
 
     fn observe_slot_duration(&mut self, root_bank: &Bank, completed: Slot) {
@@ -1723,8 +1753,9 @@ impl Collector {
         let Some(chain) = root_bank.get_slot_history() else {
             return;
         };
-        let (verdicts, waiting) =
-            judge_slots(std::mem::take(&mut self.unsettled), |slot| chain.check(slot));
+        let (verdicts, waiting) = judge_slots(std::mem::take(&mut self.unsettled), |slot| {
+            chain.check(slot)
+        });
         self.unsettled = waiting;
         if verdicts.is_empty() {
             return;
@@ -3894,6 +3925,36 @@ mod tests {
                 .published_key("summary", "caught_up_time_nanos")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn test_the_levels_reach_the_host_history_once_caught_up() {
+        use crate::host_history::{HostReading, SeriesKey};
+
+        let harness = fixture();
+        harness.advance_to(64);
+        let mut collector = harness.collector();
+        let behind = |at_ms: u64| {
+            let mut history = harness.host_history.write().unwrap();
+            history.note_host(at_ms, &HostReading::default());
+            let end = at_ms.saturating_add(10_000);
+            history
+                .range(&[SeriesKey::BehindCluster], at_ms, end, 1)
+                .series[0]
+                .mean[0]
+        };
+        collector.tick();
+        assert_eq!(behind(10_000), None, "the tip is not known");
+        harness.set_cluster_tip(100);
+        collector.tick();
+        assert_eq!(behind(20_000), None, "catching up");
+        harness.advance_to(97);
+        collector.tick();
+        assert_eq!(behind(30_000), Some(3.0));
+        // Falling behind later is a reading like any other.
+        harness.set_cluster_tip(120);
+        collector.tick();
+        assert_eq!(behind(40_000), Some(23.0));
     }
 
     #[test]

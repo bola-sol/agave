@@ -87,7 +87,8 @@ the domain in the site block is the name to allow, and nothing else is needed.
   model and the kernel version where XDP is on, the validator's thread names
   and the cores each is pinned to, and when a snapshot is being written.
 - `host.range` answers anyone who can reach the page with up to two days of those
-  readings, network traffic, socket drops and transactions a second.
+  readings, network traffic, socket drops and transactions a second, and of how
+  far behind the cluster the node ran and how long blocks took to finalize here.
 - It lists by name every network interface but loopback that is up, routed or
   carrying traffic, with its kind, state, MTU, route count, traffic, the bond
   or bridge it belongs to and, for a tunnel, the interface carrying it. A VPN
