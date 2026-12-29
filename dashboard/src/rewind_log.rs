@@ -5,8 +5,10 @@
 use {
     crate::proto::{Message, Publisher},
     std::{
+        collections::{BTreeSet, HashSet},
         fs::{self, File, OpenOptions},
         io::{self, Read, Seek, SeekFrom, Write},
+        ops::Range,
         path::{Path, PathBuf},
         sync::{
             Arc, RwLock,
@@ -34,6 +36,10 @@ const HEADER_LEN: usize = 8 + HEADER_PAYLOAD;
 const MAX_BLOCK_RAW: usize = 4 * 1024 * 1024;
 
 const LEVEL: i32 = 3;
+
+/// The blocks before the one jumped to that are sent whole, a minute's or more, so the page can step
+/// back a little without asking again.
+const WHOLE_BEFORE: usize = 3;
 
 const POLL: Duration = Duration::from_millis(20);
 
@@ -94,6 +100,14 @@ pub struct Block {
     pub text: String,
 }
 
+/// The two halves of a jump: what leads up to its last minute, merged, and that minute whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Part {
+    Head,
+    Tail,
+}
+
 /// What is on disk, shared by the recorder that appends and the server that reads.
 pub struct RewindLog {
     dir: PathBuf,
@@ -150,21 +164,55 @@ impl RewindLog {
             let found = segments.iter().find(|held| held.start == segment)?;
             (found.path.clone(), *found.blocks.get(block)?)
         };
-        let mut file = File::open(path).ok()?;
-        file.seek(SeekFrom::Start(index.offset)).ok()?;
-        let mut compressed = vec![0u8; usize::try_from(index.compressed).ok()?];
-        file.read_exact(&mut compressed).ok()?;
-        let raw = usize::try_from(index.raw).ok()?;
-        if raw > MAX_BLOCK_RAW {
-            return None;
-        }
-        let bytes = zstd::bulk::decompress(&compressed, raw).ok()?;
         Some(Block {
             keyframe: index.keyframe,
             first: index.first,
             last: index.last,
-            text: String::from_utf8(bytes).ok()?,
+            text: read_text(&mut File::open(path).ok()?, &index)?,
         })
+    }
+
+    /// One part of what a page needs to show `at`, and the blocks it stands for. A head has no lines
+    /// where the tail begins with the segment.
+    pub fn jump(&self, segment: u64, at: u64, part: Part) -> Option<(Range<usize>, Block)> {
+        let (path, blocks) = {
+            let segments = self.segments.read().ok()?;
+            let found = segments.iter().find(|held| held.start == segment)?;
+            (found.path.clone(), found.blocks.clone())
+        };
+        let until = blocks.partition_point(|block| block.first <= at);
+        let whole = until.checked_sub(1)?.saturating_sub(WHOLE_BEFORE);
+        let range = match part {
+            Part::Head => 0..whole,
+            Part::Tail => whole..until,
+        };
+        let wanted = blocks.get(range.clone())?;
+        let mut file = File::open(path).ok()?;
+        let text = match part {
+            Part::Head => {
+                let mut merge = Merge::default();
+                for index in wanted.iter().rev() {
+                    merge.add_before(&read_text(&mut file, index)?);
+                }
+                merge.into_text()
+            }
+            Part::Tail => {
+                let mut text = String::new();
+                for index in wanted {
+                    text.push_str(&read_text(&mut file, index)?);
+                }
+                text
+            }
+        };
+        Some((
+            range,
+            Block {
+                keyframe: false,
+                first: wanted.first().map_or(segment, |block| block.first),
+                last: wanted.last().map_or(segment, |block| block.last),
+                text,
+            },
+        ))
     }
 
     /// Kept in order of start, which a clock stepped back across a restart would otherwise break.
@@ -236,6 +284,129 @@ impl RewindLog {
         if let Err(err) = fs::remove_file(path) {
             log::warn!("dashboard: could not delete {}: {err}", path.display());
         }
+    }
+}
+
+fn read_text(file: &mut File, index: &BlockIndex) -> Option<String> {
+    let raw = usize::try_from(index.raw).ok()?;
+    if raw > MAX_BLOCK_RAW {
+        return None;
+    }
+    file.seek(SeekFrom::Start(index.offset)).ok()?;
+    let mut compressed = vec![0u8; usize::try_from(index.compressed).ok()?];
+    file.read_exact(&mut compressed).ok()?;
+    String::from_utf8(zstd::bulk::decompress(&compressed, raw).ok()?).ok()
+}
+
+/// Lines without those a later line replaces or the page has no room for, by how `Store.apply` in the
+/// page treats each key. Text is added newest first.
+#[derive(Default)]
+struct Merge {
+    /// The lines kept of each text, each in order.
+    kept: Vec<String>,
+    names: HashSet<String>,
+    /// By key and slot.
+    slots: HashSet<(&'static str, u64)>,
+    samples: [usize; ADDS_UP.len()],
+    /// The highest slots with an update kept, ours apart from the rest.
+    ours: BTreeSet<u64>,
+    others: BTreeSet<u64>,
+}
+
+/// Each adds to what the page holds, up to so many: `MAX_TPS_SAMPLES` and `MAX_THREAD_SAMPLES` in
+/// `store.ts`.
+const ADDS_UP: [(&str, usize); 5] = [
+    (r#"{"topic":"summary","key":"tps_sample""#, 300),
+    (r#"{"topic":"summary","key":"network_sample""#, 300),
+    (r#"{"topic":"summary","key":"threads_sample""#, 60),
+    (
+        r#"{"topic":"summary","key":"server_time_nanos""#,
+        usize::MAX,
+    ),
+    (r#"{"topic":"summary","key":"produced_floor""#, usize::MAX),
+];
+
+const SLOT_UPDATE: &str = r#"{"topic":"slot","key":"update""#;
+
+/// `MAX_SLOTS` in `store.ts`. The page keeps fewer of ours, unless every slot is.
+const SLOTS_KEPT: usize = 512;
+
+/// Each replaces what the page holds of one slot.
+const BY_SLOT: [&str; 4] = [
+    SLOT_UPDATE,
+    r#"{"topic":"summary","key":"produced_block""#,
+    r#"{"topic":"summary","key":"slot_waterfall""#,
+    r#"{"topic":"summary","key":"slot_cost""#,
+];
+
+#[derive(serde::Deserialize)]
+struct Slotted {
+    slot: u64,
+    #[serde(default)]
+    mine: bool,
+}
+
+impl Merge {
+    fn add_before(&mut self, text: &str) {
+        let mut kept = Vec::new();
+        for line in text.lines().rev() {
+            if self.keeps(line) {
+                kept.push(line);
+            }
+        }
+        let mut lines = String::with_capacity(kept.iter().fold(0usize, |sum, line| {
+            sum.saturating_add(line.len()).saturating_add(1)
+        }));
+        for line in kept.iter().rev() {
+            lines.push_str(line);
+            lines.push('\n');
+        }
+        self.kept.push(lines);
+    }
+
+    /// False for a line the page would end up without. A line it cannot read is kept.
+    fn keeps(&mut self, line: &str) -> bool {
+        let Some((name, value)) = line
+            .split_once(' ')
+            .and_then(|(_, json)| json.split_once(r#","value":"#))
+        else {
+            return true;
+        };
+        if let Some(((_, most), count)) = ADDS_UP
+            .iter()
+            .zip(&mut self.samples)
+            .find(|((held, _), _)| *held == name)
+        {
+            *count = count.saturating_add(1);
+            return *count <= *most;
+        }
+        if let Some(name) = BY_SLOT.iter().find(|held| **held == name) {
+            let value = value.strip_suffix('}').unwrap_or(value);
+            let Ok(Slotted { slot, mine }) = serde_json::from_str(value) else {
+                return true;
+            };
+            return self.slots.insert((*name, slot))
+                && (*name != SLOT_UPDATE || self.has_room(slot, mine));
+        }
+        if self.names.contains(name) {
+            return false;
+        }
+        self.names.insert(name.to_owned())
+    }
+
+    /// Whether `slot` is among the highest the page keeps, of those met so far.
+    fn has_room(&mut self, slot: u64, mine: bool) -> bool {
+        let highest = if mine {
+            &mut self.ours
+        } else {
+            &mut self.others
+        };
+        highest.insert(slot);
+        highest.len() <= SLOTS_KEPT || highest.pop_first() != Some(slot)
+    }
+
+    fn into_text(self) -> String {
+        self.kept.into_iter().rev().collect()
     }
 }
 
@@ -634,6 +805,125 @@ mod tests {
             retain_ms: 600_000,
             cap_bytes: u64::MAX,
         }
+    }
+
+    /// Merges `lines` as blocks of `size`, newest first as `jump` does.
+    fn merged(lines: &[String], size: usize) -> Vec<String> {
+        let mut merge = Merge::default();
+        for block in lines.chunks(size).rev() {
+            merge.add_before(&block.join("\n"));
+        }
+        merge.into_text().lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn test_a_merge_keeps_what_the_page_still_needs_however_the_blocks_fall() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("rewind_merge.json")).unwrap();
+        let lines: Vec<String> = fixture["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| {
+                let (topic, key) = (line[1].as_str().unwrap(), line[2].as_str().unwrap());
+                let message = crate::proto::encode(topic, key, &line[3]);
+                format!("{} {}", line[0], message.text())
+            })
+            .collect();
+        let kept: Vec<String> = fixture["kept"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|index| lines[usize::try_from(index.as_u64().unwrap()).unwrap()].clone())
+            .collect();
+        for size in [1, 3, 7, lines.len()] {
+            assert_eq!(merged(&lines, size), kept, "blocks of {size}");
+        }
+    }
+
+    #[test]
+    fn test_a_merge_leaves_out_what_the_page_has_no_room_for() {
+        let mut lines = Vec::new();
+        for at in 0..700u64 {
+            for (key, value) in [
+                ("tps_sample", format!(r#"{{"slot":{at},"tps":1}}"#)),
+                ("threads_sample", format!(r#"{{"timestamp_nanos":{at}}}"#)),
+                ("server_time_nanos", at.to_string()),
+            ] {
+                lines.push(format!(
+                    r#"{at} {{"topic":"summary","key":"{key}","value":{value}}}"#
+                ));
+            }
+            let mine = at < 8;
+            lines.push(format!(
+                r#"{at} {{"topic":"slot","key":"update","value":{{"slot":{at},"mine":{mine}}}}}"#
+            ));
+        }
+        // An old slot settling late takes no room from the newest.
+        lines.push(
+            r#"700 {"topic":"slot","key":"update","value":{"slot":9,"mine":false}}"#.to_owned(),
+        );
+        let kept = merged(&lines, 40);
+        let count = |key: &str| kept.iter().filter(|line| line.contains(key)).count();
+        assert_eq!(count("tps_sample"), 300);
+        assert_eq!(count("threads_sample"), 60);
+        assert_eq!(count("server_time_nanos"), 700);
+        assert_eq!(count(r#""mine":true"#), 8, "ours however old");
+        assert_eq!(count(r#""slot":188,"mine""#), 1);
+        assert_eq!(count(r#""slot":187,"mine""#), 0);
+        assert!(count(r#""mine":false"#) <= 513);
+    }
+
+    #[test]
+    fn test_a_merge_keeps_a_line_it_cannot_read() {
+        let odd = [
+            "5 not json".to_owned(),
+            r#"6 {"topic":"slot","key":"update","value":null}"#.to_owned(),
+            r#"7 {"topic":"slot","key":"update","value":{"slot":1}}"#.to_owned(),
+        ];
+        assert_eq!(merged(&odd, 2), odd);
+    }
+
+    #[test]
+    fn test_a_jump_splits_at_the_last_minute_and_covers_every_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut recorder, publisher, clock) = recorder(dir.path(), settings());
+        publisher.publish(TOPIC_SUMMARY, "cluster", &"testnet");
+        recorder.step();
+        let start = clock.load(Ordering::Relaxed);
+        for block in 1..8u64 {
+            clock.store(start + block * 6_000, Ordering::Relaxed);
+            publisher.publish_ephemeral(TOPIC_SUMMARY, "health", &block);
+            recorder.step();
+            clock.store(start + block * 6_000 + 5_000, Ordering::Relaxed);
+            recorder.step();
+        }
+        let log = RewindLog::open(dir.path()).unwrap();
+        let (segment, end, blocks) = log.range()[0];
+        let values = |block: &Block| -> Vec<u64> {
+            block
+                .text
+                .lines()
+                .filter(|line| line.contains(r#""health""#))
+                .map(|line| {
+                    let (_, value) = line.split_once(r#""value":"#).unwrap();
+                    value.trim_end_matches('}').parse().unwrap()
+                })
+                .collect()
+        };
+        let (head, before) = log.jump(segment, end, Part::Head).unwrap();
+        let (tail, minute) = log.jump(segment, end, Part::Tail).unwrap();
+        assert_eq!(head, 0..blocks - 1 - WHOLE_BEFORE);
+        assert_eq!(tail, head.end..blocks);
+        assert_eq!(values(&minute), [4, 5, 6, 7]);
+        assert_eq!(values(&before), [3], "only the newest before the minute");
+        assert_eq!(before.last, start + 3 * 6_000);
+        assert_eq!(minute.first, start + 4 * 6_000);
+
+        let (head, before) = log.jump(segment, segment, Part::Head).unwrap();
+        assert_eq!((head, before.text.as_str()), (0..0, ""));
+        assert!(log.jump(segment, segment - 1, Part::Tail).is_none());
+        assert!(log.jump(segment + 1, end, Part::Tail).is_none());
     }
 
     /// A recorder on a clock the test moves.

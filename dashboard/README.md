@@ -278,7 +278,10 @@ that `zstd -dc` reads. That is about 0.3 GB a day on mainnet, capped at 2 GiB,
 and the files are deleted as they age out; nothing else in the directory is
 touched. The recorder listens as a page does, so the work done only while
 somebody watches runs all the time. A page reaches further back than its own
-fifteen minutes by fetching the blocks it needs, and restarts show as gaps.
+fifteen minutes by fetching the last minute or two of messages before the moment
+asked for, and everything before them in that file merged, without what later
+messages replace; from there it goes on a block at a time. On a link too slow
+for that it fetches the file a block at a time. Restarts show as gaps.
 The slider along the top of an expanded panel moves the page over the same span.
 At startup the dashboard reads the recording back for our blocks, turns,
 waterfalls, costs and fee tables, so the Slots page keeps them across a restart,
@@ -362,8 +365,9 @@ delay falls in a range, from the figures each ten-second handoff summary keeps,
 every fifteen seconds only while it is being asked for, `cluster.path` for
 Leader Path, each scheduled leader's place and the epoch's hop figures, gathered
 the same way every thirty seconds and at once on a new epoch, `rewind.range` for the
-recorded segments, `rewind.read` for one recorded block, decoded off the
-async threads and two at a time, `ask.status` for whether a hosted model, or a viewer's own key,
+recorded segments, `rewind.read` for one recorded block and `rewind.jump` for
+what a page needs to show one recorded moment, both decoded off the async
+threads and two at a time, `ask.status` for whether a hosted model, or a viewer's own key,
 answers the Ask page, and which, and `ask.tool` for one of the reads a hosted model may ask for
 while answering, served only where Ask has a hosted model, numbers and identity keys only, and run
 off the async threads two at a time.

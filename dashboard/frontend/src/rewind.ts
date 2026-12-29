@@ -72,6 +72,7 @@ export class Rewind {
       requests ?? {
         range: () => this.live.request("rewind.range", {}),
         read: (segment, block) => this.live.request("rewind.read", { segment, block }),
+        jump: (segment, at, part) => this.live.request("rewind.jump", { segment, at, part }),
       },
       () => this.live.getClockOffset() ?? 0,
     );
@@ -257,7 +258,7 @@ export class Rewind {
     if (source !== this.ring && !this.archive.isLoading()) {
       // Only what the recording will show; the page's own ring needs nothing fetched.
       const ahead = this.reachable(at + LOOKAHEAD_MS * this.state.speed);
-      if (start === null || ahead < start) void this.archive.ensure(ahead);
+      if (start === null || ahead < start) void this.archive.ensure(ahead, undefined, at);
     }
     this.cursor = this.cursor ? source.advance(this.cursor, at, this.view) : source.stateAt(at, this.view);
     this.heldAt = at;

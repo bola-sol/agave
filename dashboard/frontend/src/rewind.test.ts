@@ -240,7 +240,7 @@ describe("recorded on the validator", () => {
     expect(rewind.getState().loading).toBe(true);
     await flush();
     expect(rewind.getState().loading).toBe(false);
-    expect(requests.reads).toEqual(["500000:0", "500000:1"]);
+    expect(requests.reads).toEqual(["500000:head@540000", "500000:tail@540000"]);
     expect(newest(rewind, false)).toBe(1_040);
     expect(rewind.slotArrival(1_040)).toBe(540_000);
   });
@@ -274,7 +274,7 @@ describe("recorded on the validator", () => {
     const requests = recording([
       { start: 500_000, blocks: [slotsBlock(500_000, 1_000, 30), slotsBlock(530_000, 1_030, 30), slotsBlock(560_000, 1_060, 30)] },
       { start: 600_000, blocks: [slotsBlock(600_000, 2_000, 30)] },
-    ]);
+    ], { jumps: false });
     const rewind = new Rewind(undefined, requests);
     feed(rewind, 30);
     rewind.pause();
@@ -284,7 +284,7 @@ describe("recorded on the validator", () => {
     rewind.seek(610_000);
     rewind.settle();
     await flush();
-    expect(requests.reads).toEqual(["500000:0", "600000:0"]);
+    expect(requests.reads).toEqual(["600000:0"]);
     expect(newest(rewind, false)).toBe(2_010);
   });
 
@@ -386,6 +386,7 @@ describe("recorded on the validator", () => {
   it("moves on to the next recorded moment when the segment it wanted has gone", async () => {
     const rewind = new Rewind(undefined, {
       range: () => Promise.resolve({ enabled: true, segments: [[500_000, 529_000, 1], [600_000, 629_000, 1]] }),
+      jump: () => Promise.resolve(null),
       read: (segment) => Promise.resolve(segment === 500_000 ? null : slotsBlock(600_000, 2_000, 30)),
     });
     feed(rewind, 30);
@@ -402,6 +403,7 @@ describe("recorded on the validator", () => {
     let reads = 0;
     const rewind = new Rewind(undefined, {
       range: () => Promise.resolve({ enabled: true, segments: [[500_000, 529_000, 1]] }),
+      jump: () => Promise.resolve(null),
       read: () => {
         reads += 1;
         return Promise.reject(new Error("connection lost"));
@@ -425,6 +427,7 @@ describe("recorded on the validator", () => {
     let fail = true;
     const rewind = new Rewind(undefined, {
       range: requests.range,
+      jump: () => Promise.resolve(null),
       read: (segment, block) => (fail ? Promise.reject(new Error("connection lost")) : requests.read(segment, block)),
     });
     feed(rewind, 30);
@@ -444,6 +447,7 @@ describe("recorded on the validator", () => {
     const rewind = new Rewind(undefined, {
       range: () => Promise.resolve({ enabled: false }),
       read: () => Promise.resolve(null),
+      jump: () => Promise.resolve(null),
     });
     feed(rewind, 30);
     rewind.pause();
