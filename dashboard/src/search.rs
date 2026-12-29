@@ -7,8 +7,8 @@ use {
     crate::{
         collect::EpochInfo,
         history::{
-            HAS_BLOCK, HAS_CLOCK, HAS_REPLAYED, HAS_SHREDS, HAS_TIPS, PackedSlot, REWARD_MASK,
-            REWARD_NONE, REWARD_PAID, REWARD_UNPAID, SlotHistory, SlotRange,
+            FULL_REACH, HAS_BLOCK, HAS_CLOCK, HAS_REPLAYED, HAS_SHREDS, HAS_TIPS, PackedSlot,
+            REWARD_MASK, REWARD_NONE, REWARD_PAID, REWARD_UNPAID, SlotHistory, SlotRange,
         },
         slots::SlotLevel,
         validator_info::ValidatorInfoCache,
@@ -42,9 +42,6 @@ const TURNS_PER_LOCK: usize = 1024;
 
 /// Fewer non-vote transactions than this is few.
 pub const FEW_TRANSACTIONS: u32 = 100;
-
-/// How far back a slot's duration looks for an earlier block that filled, as the page does.
-const FULL_REACH: u64 = 64;
 
 /// Slower than this share of the slots at the same place in the turn is slow.
 const SLOW_PERCENT: u64 = 95;
@@ -349,17 +346,11 @@ fn turn_gaps(epoch: &EpochInfo) -> Vec<u64> {
     gaps
 }
 
-/// When a row's block became full here, as the page reads it.
-fn full_at(row: &PackedSlot) -> Option<u64> {
-    (row.flags & HAS_CLOCK != 0 && row.flags & HAS_SHREDS != 0)
-        .then(|| row.time_millis.saturating_add(u64::from(row.full_millis)))
-}
-
 /// From the nearest earlier block to fill to this one filling, as the page measures it.
 fn duration_millis(history: &SlotHistory, slot: Slot) -> Option<u64> {
-    let full = full_at(history.get(slot)?)?;
+    let full = history.get(slot)?.full_at()?;
     let previous =
-        (1..=FULL_REACH).find_map(|back| full_at(history.get(slot.checked_sub(back)?)?))?;
+        (1..=FULL_REACH).find_map(|back| history.get(slot.checked_sub(back)?)?.full_at())?;
     full.checked_sub(previous)
 }
 
@@ -399,7 +390,7 @@ fn slow_cut_offs(history: &RwLock<SlotHistory>, floor: Slot, top: Slot) -> Vec<O
         };
         let stop = slot.saturating_add(span).min(top);
         for at in slot..stop {
-            let Some(full) = history.get(at).and_then(full_at) else {
+            let Some(full) = history.get(at).and_then(PackedSlot::full_at) else {
                 continue;
             };
             let gap = last

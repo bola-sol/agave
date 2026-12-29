@@ -40,6 +40,17 @@ pub struct PackedSlot {
     pub notarized: u16,
 }
 
+impl PackedSlot {
+    /// When the block became full here, as the page reads it.
+    pub fn full_at(&self) -> Option<u64> {
+        (self.flags & HAS_CLOCK != 0 && self.flags & HAS_SHREDS != 0)
+            .then(|| self.time_millis.saturating_add(u64::from(self.full_millis)))
+    }
+}
+
+/// How far back the last earlier block to fill is looked for, past a run of skipped slots.
+pub const FULL_REACH: u64 = 64;
+
 /// A full span of mainnet-sized rows is under half the frame ceiling; a test holds it there.
 pub const MAX_RANGE_SLOTS: usize = 4096;
 
@@ -298,6 +309,20 @@ impl SlotHistory {
             return row.flags & CATCH_UP == 0;
         }
         slot >= self.live_from
+    }
+
+    /// Milliseconds from the last kept block to fill to this one filling, and the slots that covers:
+    /// more than one after skips. `None` where that block filled later, or either was caught up on.
+    pub fn filled_after(&self, slot: Slot) -> Option<(u64, u64)> {
+        let full = |slot: Slot| {
+            let row = self.get(slot)?;
+            (row.level != SlotLevel::Skipped as u8 && self.replay_counts(slot, row))
+                .then(|| row.full_at())?
+        };
+        let filled = full(slot)?;
+        let (before, covers) =
+            (1..=FULL_REACH).find_map(|back| Some((full(slot.checked_sub(back)?)?, back)))?;
+        Some((filled.checked_sub(before)?, covers))
     }
 
     /// The slots of read-back rows yet to be judged, newest first, `cap` at most.

@@ -35,6 +35,8 @@ const MAX_LEADERS: usize = 5;
 /// What the share of slots skipped is counted in, which `Peak` needs whole.
 const PARTS: u64 = 1_000_000;
 
+const NANOS_PER_MILLI: u64 = 1_000_000;
+
 const TURN_SLOTS: usize = NUM_CONSECUTIVE_LEADER_SLOTS.get();
 const SLOTS_PER_TURN: u64 = TURN_SLOTS as u64;
 
@@ -59,24 +61,54 @@ pub enum SeriesKey {
     Tips,
     /// Slots skipped by leaders that were active, in parts per million of all those decided.
     Skipped,
+    /// Nanoseconds from the last block to fill here to this one, shared with the slots skipped
+    /// between.
+    SlotTime,
+}
+
+/// A block's figure, over the slots it stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reading {
+    sum: u64,
+    slots: u32,
+}
+
+impl Reading {
+    fn one(value: impl Into<u64>) -> Self {
+        Self {
+            sum: value.into(),
+            slots: 1,
+        }
+    }
+
+    fn value(self) -> u64 {
+        self.sum
+            .checked_div(u64::from(self.slots))
+            .unwrap_or_default()
+    }
 }
 
 impl SeriesKey {
-    fn read(self, history: &SlotHistory, slot: Slot, row: &PackedSlot) -> Option<u64> {
+    fn read(self, history: &SlotHistory, slot: Slot, row: &PackedSlot) -> Option<Reading> {
         let has = |flag: u16| row.flags & flag != 0;
         // A span from catching up measures the backlog, not the block.
         let timed = || history.replay_counts(slot, row);
         match self {
-            Self::Replay => (has(HAS_REPLAY) && timed()).then_some(u64::from(row.replay_micros)),
-            Self::Fill => (has(HAS_SHREDS) && timed()).then_some(u64::from(row.full_millis)),
-            Self::Compute => has(HAS_BLOCK).then_some(u64::from(row.compute)),
-            Self::Transactions => has(HAS_BLOCK).then_some(u64::from(row.non_votes)),
-            Self::Repaired => has(HAS_SHREDS).then_some(u64::from(row.repaired)),
-            Self::Failed => has(HAS_BLOCK).then_some(u64::from(row.failed)),
-            Self::Fees => has(HAS_BLOCK).then_some(row.fees),
-            Self::Tips => (has(HAS_BLOCK) && has(HAS_TIPS)).then_some(row.tips),
+            Self::Replay => (has(HAS_REPLAY) && timed()).then_some(Reading::one(row.replay_micros)),
+            Self::Fill => (has(HAS_SHREDS) && timed()).then_some(Reading::one(row.full_millis)),
+            Self::Compute => has(HAS_BLOCK).then_some(Reading::one(row.compute)),
+            Self::Transactions => has(HAS_BLOCK).then_some(Reading::one(row.non_votes)),
+            Self::Repaired => has(HAS_SHREDS).then_some(Reading::one(row.repaired)),
+            Self::Failed => has(HAS_BLOCK).then_some(Reading::one(row.failed)),
+            Self::Fees => has(HAS_BLOCK).then_some(Reading::one(row.fees)),
+            Self::Tips => (has(HAS_BLOCK) && has(HAS_TIPS)).then_some(Reading::one(row.tips)),
             // Counted by `Skips`, as it is a figure of the step and not of a block.
             Self::Skipped => None,
+            Self::SlotTime => history.filled_after(slot).map(|(millis, slots)| Reading {
+                sum: millis.saturating_mul(NANOS_PER_MILLI),
+                // At most `FULL_REACH`, which fits.
+                slots: slots as u32,
+            }),
         }
     }
 }
@@ -711,10 +743,11 @@ impl<'a> Building<'a> {
     /// Slots come newest first.
     fn take(&mut self, history: &SlotHistory, slot: Slot, row: &PackedSlot) {
         let at = row.time_millis;
-        let values: [Option<u64>; MAX_SERIES] = std::array::from_fn(|index| {
+        let readings: [Option<Reading>; MAX_SERIES] = std::array::from_fn(|index| {
             let key = self.params.series.get(index)?;
             key.read(history, slot, row)
         });
+        let values = readings.map(|reading| reading.map(Reading::value));
         if self.skips.is_some() || values.iter().any(Option::is_some) {
             self.held_from = Some(self.held_from.map_or(at, |held| held.min(at)));
         }
@@ -725,12 +758,13 @@ impl<'a> Building<'a> {
             *first = Some(slot);
         }
         self.window = Some((slot, self.window.map_or(slot, |(_, highest)| highest)));
-        for ((value, steps), peak) in values.iter().zip(&mut self.steps).zip(&mut self.peaks) {
-            let (Some(value), Some(step)) = (*value, steps.get_mut(index)) else {
+        for ((reading, steps), peak) in readings.iter().zip(&mut self.steps).zip(&mut self.peaks) {
+            let (Some(reading), Some(step)) = (*reading, steps.get_mut(index)) else {
                 continue;
             };
-            step.sum = step.sum.saturating_add(value);
-            step.count = step.count.saturating_add(1);
+            let value = reading.value();
+            step.sum = step.sum.saturating_add(reading.sum);
+            step.count = step.count.saturating_add(reading.slots);
             if step.max.is_none_or(|(max, _)| value > max) {
                 step.max = Some((value, slot));
             }
@@ -851,7 +885,7 @@ fn each_slot(
         (SeriesKey::Skipped, SlotState::Skipped) => {
             counted.binary_search(&slot).is_ok().then_some(PARTS)
         }
-        _ => key.read(history, slot, row),
+        _ => key.read(history, slot, row).map(Reading::value),
     };
     Some(EachSlot {
         first,
@@ -1030,6 +1064,65 @@ mod tests {
             assert_eq!(max(3), [Some(7), Some(7)]);
             assert_eq!(max(4), [Some(1), Some(1)]);
         }
+    }
+
+    /// Blocks full at these milliseconds past `AT`, each 200 after its first shred.
+    fn filled(at: &[(Slot, u64)]) -> SlotHistory {
+        let mut history = SlotHistory::new(128);
+        for (slot, full) in at {
+            block(
+                &mut history,
+                *slot,
+                AT.saturating_add(*full).saturating_sub(200),
+                1,
+            );
+        }
+        history
+    }
+
+    #[test]
+    fn test_a_slots_time_runs_from_the_last_block_filled_and_is_shared_with_the_slots_skipped() {
+        let mut history = filled(&[(10, 200), (11, 400), (12, 700), (15, 1300), (16, 1500)]);
+        for slot in [13, 14] {
+            history.record_test_row(slot, |row| {
+                row.level = SlotLevel::Skipped as u8;
+                // Some of it arrived before it was skipped.
+                row.flags = HAS_CLOCK | HAS_SHREDS;
+                row.time_millis = AT.saturating_add(750);
+                row.full_millis = 100;
+            });
+        }
+        let mut asked = params(&[SeriesKey::SlotTime], 20, AT.saturating_add(2000), 1);
+        asked.each = 240;
+        let chart = chart_of(history, &asked);
+        let each = chart.each.unwrap();
+        let at = |slot: Slot| each.values[0][slot.saturating_sub(each.first) as usize];
+        assert_eq!(
+            [10, 11, 12, 13, 14, 15, 16].map(|slot| at(slot).map(|nanos| nanos / 1_000_000)),
+            [None, Some(200), Some(300), None, None, Some(200), Some(200)]
+        );
+        // All the time between the first and the last, over all the slots.
+        let series = &chart.series[0];
+        assert_eq!(series.average, Some(1_300.0 * 1e6 / 6.0));
+        assert_eq!(series.peak.map(|peak| peak.slot), Some(12));
+    }
+
+    #[test]
+    fn test_a_slots_time_is_left_out_where_it_measures_something_else() {
+        // The second fills after the third, by repair.
+        let late = filled(&[(10, 200), (11, 900), (12, 600), (13, 800)]);
+        assert_eq!(late.filled_after(11), Some((700, 1)));
+        assert_eq!(late.filled_after(12), None);
+        assert_eq!(late.filled_after(13), Some((200, 1)));
+        // From catching up, neither it nor the one timed from it.
+        let mut live = filled(&[(10, 200), (11, 210), (12, 400), (13, 600)]);
+        live.set_live_from(12);
+        assert_eq!([11, 12].map(|slot| live.filled_after(slot)), [None, None]);
+        assert_eq!(live.filled_after(13), Some((200, 1)));
+        // Too long after the last one held.
+        let gap = filled(&[(10, 200), (75, 13_200), (80, 14_200)]);
+        assert_eq!(gap.filled_after(75), None);
+        assert_eq!(gap.filled_after(80), Some((1000, 5)));
     }
 
     #[test]
