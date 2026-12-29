@@ -19,6 +19,8 @@ export interface ChartWindow {
   step: number;
   /** Holds an epoch's slots, so its length follows their pace; see `sized`. */
   epoch?: boolean;
+  /** Keeps up with the newest slot or second; `millis` and `step` are for a panel that goes by the second. */
+  live?: boolean;
 }
 
 /** A figure charted: the server's name for it, and how it is shown. */
@@ -62,6 +64,8 @@ export interface Panel {
   host: readonly Figure[];
   /** Read from the blocks'. */
   slots: readonly Figure[];
+  /** Drawn a bar a slot in the live window, in place of the others; without it that goes by the second. */
+  live?: readonly Figure[];
   ranked: Ranked | null;
   /** Said before the slot a step is known by, its highest block or first skip; null where it has none. */
   here: string | null;
@@ -78,6 +82,7 @@ const PER_MIB = 1 / 2 ** 20;
 const PER_GIB = 1 / 2 ** 30;
 const PER_SOL = 1 / 1e9;
 
+const LIVE: ChartWindow = { label: "Live", millis: 2 * MINUTE, step: SECOND, live: true };
 const HOUR_WINDOW: ChartWindow = { label: "1 hour", millis: HOUR, step: 20 * SECOND };
 const SIX_HOURS: ChartWindow = { label: "6 hours", millis: 6 * HOUR, step: 2 * MINUTE };
 const QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 5 * SECOND };
@@ -149,34 +154,45 @@ const REPAIRED: Figure = {
   tone: "rose",
 };
 
+const SLOT_TIME: Figure = {
+  key: "slot_time",
+  label: "Slot time",
+  unit: "ms a slot",
+  scale: 1 / 1_000_000,
+  tone: "good",
+  blocks: "always",
+  closeNote: "Slot time: averaged over skips.",
+};
+const FINALITY: Figure = {
+  key: "finality_from_leader",
+  label: "Leader to finalized here",
+  unit: "ms",
+  scale: 1 / 1_000,
+  tone: "sky",
+  blocks: "close",
+  closeNote: "Finalized: a turn's first slot only.",
+};
+
+const BLOCK_TRANSACTIONS: Figure = { key: "transactions", label: "Transactions", unit: "a block", scale: 1, tone: "sky" };
+const BLOCK_FAILED: Figure = { key: "failed", label: "Failed", unit: "a block", scale: 1, tone: "bad" };
+
 export const PANELS: Record<Expandable, Panel> = {
   slots: {
     title: "Slots over time",
-    windows: [HOUR_WINDOW, SIX_HOURS, EPOCH],
+    windows: [LIVE, HOUR_WINDOW, SIX_HOURS, EPOCH],
     opens: EPOCH,
     host: [
-      {
-        key: "slot_time",
-        label: "Slot time",
-        unit: "ms a slot",
-        scale: 1 / 1_000_000,
-        tone: "good",
-        blocks: "always",
-        closeNote: "Slot time: averaged over skips.",
-      },
-      {
-        key: "finality_from_leader",
-        label: "Leader to finalized here",
-        unit: "ms",
-        scale: 1 / 1_000,
-        tone: "sky",
-        blocks: "close",
-        closeNote: "Finalized: a turn's first slot only.",
-      },
+      SLOT_TIME,
+      FINALITY,
       { key: "behind_cluster", label: "Behind the cluster", unit: "blocks", scale: 1, tone: "lavender" },
     ],
     slots: [
       { key: "skipped", label: "Active leaders' skips", unit: "%", scale: 1 / 10_000, tone: "bad", bars: true },
+      { ...REPAIRED, tone: "apricot" },
+    ],
+    live: [
+      SLOT_TIME,
+      { ...FINALITY, closeNote: "Finalized: a turn's first slot only, seconds later." },
       { ...REPAIRED, tone: "apricot" },
     ],
     ranked: null,
@@ -186,10 +202,11 @@ export const PANELS: Record<Expandable, Panel> = {
   },
   replay: {
     title: "Replay over time",
-    windows: [{ label: "5 min", millis: 5 * MINUTE, step: 2 * SECOND }, QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
+    windows: [LIVE, { label: "5 min", millis: 5 * MINUTE, step: 2 * SECOND }, QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
     opens: QUARTER,
     host: [],
     slots: REPLAY_FIGURES,
+    live: REPLAY_FIGURES,
     ranked: {
       count: 5,
       heading: "Slowest blocks in this window",
@@ -199,7 +216,7 @@ export const PANELS: Record<Expandable, Panel> = {
   },
   network: {
     title: "Host network over time",
-    windows: [QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
+    windows: [LIVE, QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
     opens: HOUR_WINDOW,
     host: [
       { key: "net_in", label: "In", unit: "MB a second", scale: PER_MIB, tone: "sky" },
@@ -212,7 +229,7 @@ export const PANELS: Record<Expandable, Panel> = {
   },
   machine: {
     title: "Machine over time",
-    windows: [QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
+    windows: [LIVE, QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
     opens: SIX_HOURS,
     host: [
       { key: "cpu", label: "CPU busy", unit: "% of all cores", scale: 100, tone: "sky" },
@@ -226,22 +243,18 @@ export const PANELS: Record<Expandable, Panel> = {
   },
   transactions: {
     title: "Transactions over time",
-    windows: [QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
+    windows: [LIVE, QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
     opens: HOUR_WINDOW,
     host: [
       { key: "tps", label: "Transactions", unit: "a second", scale: 1, tone: "sky" },
       { key: "failed_tps", label: "Failed", unit: "a second", scale: 1, tone: "bad" },
     ],
     slots: [COMPUTE, FEES, TIPS],
+    live: [BLOCK_TRANSACTIONS, BLOCK_FAILED, COMPUTE, FEES, TIPS],
     ranked: {
       count: 5,
       heading: "Busiest blocks in this window",
-      figures: [
-        { key: "transactions", label: "Transactions", unit: "a block", scale: 1, tone: "sky" },
-        { key: "failed", label: "Failed", unit: "a block", scale: 1, tone: "bad" },
-        FEES,
-        TIPS,
-      ],
+      figures: [BLOCK_TRANSACTIONS, BLOCK_FAILED, FEES, TIPS],
     },
     here: "busiest here: ",
     note: "Fees and tips: the average alone, tips before Jito's cut.",
@@ -254,6 +267,7 @@ const { transactions: tipped } = PANELS;
 const UNTIPPED: Panel = {
   ...tipped,
   slots: untipped(tipped.slots),
+  live: tipped.live && untipped(tipped.live),
   ranked: tipped.ranked && { ...tipped.ranked, figures: untipped(tipped.ranked.figures) },
   note: "Fees: the average alone.",
   closeNote: undefined,
@@ -270,6 +284,11 @@ export function slotKeys({ ranked, slots, host }: Panel, close: boolean): string
   const listed = ranked?.figures ?? [];
   const shared = host.filter(({ blocks }) => blocks === "always" || (close && blocks === "close"));
   return [...new Set([...listed, ...slots, ...shared].map(({ key }) => key))];
+}
+
+/** What the live window reads of each slot, the ranking figure first. */
+export function liveKeys({ ranked, live = [] }: Panel): string[] {
+  return [...new Set([...(ranked?.figures ?? []), ...live].map(({ key }) => key))];
 }
 
 /** Which slots of a turn were skipped, in words. */
@@ -323,6 +342,20 @@ export function runOf({ each }: SlotChart): SlotRun | null {
   return each && starts ? { first: each.first, state: each.state, starts } : null;
 }
 
+/** When `cell`, or a part of the way through it, begins, at the pace of the end cells past either end. */
+export function cellTime(edges: readonly number[], cell: number): number {
+  const at = Math.min(edges.length - 2, Math.max(0, Math.floor(cell)));
+  return edges[at] + (cell - at) * (edges[at + 1] - edges[at]);
+}
+
+/** What shows of a chart `shown` cells wide, `back` cells short of the end of what is drawn, or as many
+ *  more as bring `time` into it. */
+export function seenOf(edges: readonly number[], shown: number, back: number, time: number | null): Span {
+  const at = time === null ? null : indexAt(edges, time);
+  const first = Math.min(edges.length - 1 - shown - back, at ?? Infinity);
+  return { from: cellTime(edges, first), to: cellTime(edges, first + shown) };
+}
+
 /** The first and last slot of `run` begun in `view`, or null for none. */
 export function slotsWithin({ first, starts }: SlotRun, { from, to }: Span): [number, number] | null {
   const begun = starts.slice(0, -1).flatMap((start, index) => (start >= from && start < to ? [index] : []));
@@ -349,7 +382,7 @@ export interface Track {
 export const latestOf = (values: readonly (number | null)[]): number | null =>
   values.reduce<number | null>((held, value) => value ?? held, null);
 
-const evenEdges = (from: number, step: number, count: number): number[] =>
+export const evenEdges = (from: number, step: number, count: number): number[] =>
   Array.from({ length: count + 1 }, (_, index) => from + index * step);
 
 const scaled = (values: readonly (number | null)[], scale: number): (number | null)[] =>
@@ -424,6 +457,18 @@ export function hostTrack(range: HostRange, figure: Figure): Track | null {
     average: real.reduce((sum, value) => sum + value, 0) / real.length,
     peak,
   };
+}
+
+/** The track with its highest among the steps from `from` on, where it was one before. */
+export function peakFrom(track: Track, from: number): Track {
+  if (track.peak.time >= from) return track;
+  const { edges, high, highSlot } = track;
+  let peak: Track["peak"] | null = null;
+  high.forEach((value, index) => {
+    if (value === null || edges[index] < from || (peak !== null && value <= peak.value)) return;
+    peak = { value, time: (edges[index] + edges[index + 1]) / 2, slot: highSlot?.[index] ?? null };
+  });
+  return peak === null ? track : { ...track, peak };
 }
 
 /** One of the machine's figures, from the blocks where they are to be read and have it. */

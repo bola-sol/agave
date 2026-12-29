@@ -1,5 +1,9 @@
 /** What every chart over a window draws with: its figures, its axis and its paths. */
 
+/** The box a chart over a window is drawn in, stretched to the room there is. */
+export const PLOT_WIDTH = 1000;
+export const PLOT_HEIGHT = 80;
+
 export function figure(value: number): string {
   const size = Math.abs(value);
   const digits = size >= 100 ? 0 : size >= 10 ? 1 : size >= 1 ? 2 : 3;
