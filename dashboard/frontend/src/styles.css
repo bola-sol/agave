@@ -12969,6 +12969,7 @@ body {
 
 .expand-moment-slot {
   min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--text-dim);
 }
 

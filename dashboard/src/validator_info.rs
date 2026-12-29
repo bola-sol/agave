@@ -21,6 +21,9 @@ const VALIDATOR_INFO_PROGRAM: Pubkey =
 
 const MAX_VALIDATOR_INFO_LEN: usize = 576 + 1 + (32 + 1) * 2;
 
+/// The longest name `solana validator-info publish` accepts, in bytes. The chain itself takes more.
+const MAX_NAME_LEN: usize = 80;
+
 /// The account also carries a website, description and keybase name, which nothing displays.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct ValidatorInfo {
@@ -171,8 +174,28 @@ fn parse(data: &[u8]) -> Option<(Pubkey, ValidatorInfo)> {
     let identity = keys.keys.get(1)?.0;
 
     let json = bincode::deserialize::<String>(get_config_data(data).ok()?).ok()?;
-    let info = serde_json::from_str::<ValidatorInfo>(&json).ok()?;
+    let mut info = serde_json::from_str::<ValidatorInfo>(&json).ok()?;
+    info.name = info.name.as_deref().and_then(clean_name);
     Some((identity, info))
+}
+
+/// Zero-width characters and those that reverse the text around them. Joiners are kept, as emoji
+/// are built with them.
+fn is_unseen(letter: char) -> bool {
+    matches!(
+        letter,
+        '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
+    )
+}
+
+/// A name on one line, or none where it is blank or too long, so the address stands in for it.
+fn clean_name(name: &str) -> Option<String> {
+    let name: String = name
+        .chars()
+        .filter(|letter| !letter.is_control() && !is_unseen(*letter))
+        .collect();
+    let name = name.trim();
+    (!name.is_empty() && name.len() <= MAX_NAME_LEN).then(|| name.to_string())
 }
 
 #[cfg(test)]
@@ -200,6 +223,24 @@ pub(crate) fn info_account(identity: Pubkey, json: &str) -> solana_account::Acco
 #[cfg(test)]
 mod tests {
     use {super::*, crate::fixture::fixture};
+
+    #[test]
+    fn test_a_name_is_kept_to_one_line_and_to_the_length_the_tool_accepts() {
+        let name_of = |name: &str| {
+            let json = serde_json::json!({ "name": name, "iconUrl": "https://a.b/c.png" });
+            let account = info_account(Pubkey::new_unique(), &json.to_string());
+            let (_, info) = parse(account.data()).unwrap();
+            assert_eq!(info.icon_url.as_deref(), Some("https://a.b/c.png"));
+            info.name
+        };
+        assert_eq!(name_of("\n Lantern\t1 ").as_deref(), Some("Lantern1"));
+        assert_eq!(name_of("👩‍💻 <3").as_deref(), Some("👩‍💻 <3"));
+        assert_eq!(name_of(&"a".repeat(80)), Some("a".repeat(80)));
+        assert_eq!(name_of(&"a".repeat(81)), None);
+        assert_eq!(name_of(" \n"), None);
+        assert_eq!(name_of("\u{200b}"), None);
+        assert_eq!(name_of("\u{202e}Lantern").as_deref(), Some("Lantern"));
+    }
 
     #[test]
     fn test_the_slot_sweep_finds_info_written_in_that_slot() {
