@@ -1,7 +1,7 @@
 
 import { bytes, count } from "./format";
 import { readStored, writeStored } from "./storage";
-import type { AccountsCache, ProgramCache } from "./types";
+import type { AccountsCache, AccountsClean, AccountsShrink, ProgramCache } from "./types";
 
 export const CACHES_STORAGE_KEY = "agave-dashboard-caches";
 
@@ -60,4 +60,16 @@ export function accountsGloss(accounts: AccountsCache): string[] {
     line.push(`${bytes(accounts.disk.used)}/${bytes(accounts.disk.allocated)} on disk`);
   }
   return line;
+}
+
+function seconds(micros: number): string {
+  return `${(micros / 1e6).toFixed(1)} s`;
+}
+
+export function shrinkLine(shrink: AccountsShrink): string {
+  return `${bytes(shrink.rewritten)} rewritten, ran ${seconds(shrink.micros)}`;
+}
+
+export function cleanLine(clean: AccountsClean): string {
+  return `last run took ${seconds(clean.micros)}`;
 }

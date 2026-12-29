@@ -398,6 +398,11 @@ metric_row! {
         strings [],
         bools [],
         fields [total_bytes = "total_bytes", total_alive_bytes = "total_alive_bytes", total_count = "total_count", read_only_accounts_cache_data_size = "read_only_accounts_cache_data_size", read_only_accounts_cache_entries = "read_only_accounts_cache_entries", num_loaded_from_write_cache = "num_loaded_from_write_cache", num_loaded_from_read_cache = "num_loaded_from_read_cache", num_loaded_from_index_storage = "num_loaded_from_index_storage", num_accounts_stored = "num_accounts_stored", account_bytes_stored = "account_bytes_stored"];
+    Upkeep = ["clean_accounts", "shrink_stats", "shrink_ancient_stats", "shrink_candidate_slots"],
+        tags [],
+        strings [],
+        bools [],
+        fields [total_us = "total_us", num_accounts_removed_from_index = "num_accounts_removed_from_index", bytes_removed = "bytes_removed", bytes_written = "bytes_written", shrink_all_us = "shrink_all_us"];
     Index = ["accounts_index"],
         tags [],
         strings [],

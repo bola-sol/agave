@@ -44,6 +44,8 @@ These points are running counters. The dashboard subtracts the previous reading 
 | `bundle_stage-loop_stats` (jito only) | `num_bundles_received`, `num_packets_received` | TPU path card: the bundles line |
 | `accounts_db_store_timings` | `read_only_accounts_cache_data_size`, `read_only_accounts_cache_entries`, `read_only_accounts_cache_hits`, `read_only_accounts_cache_misses`, `read_only_accounts_cache_evicts` | Caches and storage card: the read cache's size and hit rate. The read cache's size also feeds the validator's memory split on the host card. |
 | `accounts_db_load_accounts`, `accounts_db-stores`, `accounts_db-flush_accounts_cache` | `num_loaded_from_write_cache`, `num_loaded_from_read_cache`, `num_loaded_from_index_storage`, `num_accounts_stored`, `account_bytes_stored`; `total_bytes`, `total_alive_bytes`, `total_count` | Caches and storage card: where reads were answered from, what was flushed and the storage size; How full's accounts parts, live and fragmented |
+| `clean_accounts` | `num_accounts_removed_from_index`, `total_us` | Caches and storage card: accounts the last clean removed from the index, and how long it took |
+| `shrink_stats`, `shrink_ancient_stats`, `shrink_candidate_slots` | `bytes_removed`, `bytes_written`; `bytes_removed`, `bytes_written`, `total_us`; `shrink_all_us` | Caches and storage card: bytes shrink reclaimed and rewrote, and how long it ran |
 | `loaded-programs-cache-stats` | `hits`, `misses`, `evictions`, `reloads`, `insertions`, `lost_insertions`, `replace_entry`, `one_hit_wonders`, `prunes_orphan`, `prunes_environment`, `water_level` | Caches and storage card: the program cache. The water level resets with each bank, so the card shows its peak. |
 
 ### Sizes, every ten seconds

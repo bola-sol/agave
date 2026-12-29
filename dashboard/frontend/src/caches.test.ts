@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   accountsGloss,
+  cleanLine,
   CACHES_STORAGE_KEY,
   programGloss,
   rateTone,
   readOpenSections,
   servedFromMemory,
+  shrinkLine,
   writeOpenSections,
 } from "./caches";
 import type { AccountsCache, ProgramCache } from "./types";
@@ -127,6 +129,18 @@ describe("accountsGloss", () => {
 
   it("does not divide by a window that has not opened", () => {
     expect(accountsGloss(accounts({ window_seconds: 0 }))).toContain("0 B/s written");
+  });
+});
+
+describe("clean and shrink", () => {
+  it("gives shrink's rewritten bytes and its time in seconds", () => {
+    expect(shrinkLine({ reclaimed: 1, rewritten: 1_190_000_000, micros: 9_870_000 })).toBe(
+      "1.11 GB rewritten, ran 9.9 s",
+    );
+  });
+
+  it("says how long clean's last run took", () => {
+    expect(cleanLine({ removed: 9, micros: 4_310_000 })).toBe("last run took 4.3 s");
   });
 });
 
