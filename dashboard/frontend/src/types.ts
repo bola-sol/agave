@@ -776,6 +776,7 @@ export interface LeaderPath {
   continent: (string | null)[];
   country: (string | null)[];
   city: (number | null)[];
+  /** Where the map draws each; for a country only, a point inside it that measures no hop. */
   lat: (number | null)[];
   lon: (number | null)[];
   stake: number[];

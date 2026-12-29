@@ -43,6 +43,7 @@ export const SAME_CITY_KM = 50;
 /** A group is scanned this far each way, so a long stretch in one region stays cheap. */
 export const GROUP_SCAN = 64;
 const EARTH_RADIUS_KM = 6371;
+const COUNTRY_ONLY = 1;
 const REGISTERED = 3;
 
 type LatLon = readonly [number, number];
@@ -52,7 +53,9 @@ export interface Placed {
   region: Region | null;
   /** Groups break where this changes; null for a leader with no country. */
   continent: string | null;
+  /** What hops are measured from; null for a leader placed by country alone. */
   point: LatLon | null;
+  /** Where the map draws it. */
   xy: Xy | null;
   registered: boolean;
   city: number | null;
@@ -91,7 +94,7 @@ export function placeLeaders(reply: LeaderPath): Placed[] {
   return reply.source.map((source, at) => {
     const lat = reply.lat[at] ?? null;
     const lon = reply.lon[at] ?? null;
-    const point: LatLon | null = lat !== null && lon !== null ? [lat, lon] : null;
+    const drawn: LatLon | null = lat !== null && lon !== null ? [lat, lon] : null;
     const cityAt = reply.city[at] ?? null;
     const city = cityAt === null ? null : (reply.cities[cityAt] ?? null);
     const country = reply.country[at] ?? null;
@@ -99,8 +102,8 @@ export function placeLeaders(reply: LeaderPath): Placed[] {
     return {
       region: regionOf(continent),
       continent,
-      point,
-      xy: point ? project(point[0], point[1]) : null,
+      point: source === COUNTRY_ONLY ? null : drawn,
+      xy: drawn ? project(drawn[0], drawn[1]) : null,
       registered: source === REGISTERED,
       city: city ? cityAt : null,
       cityPoint: city ? [city.lat, city.lon] : null,
@@ -127,6 +130,7 @@ export function hopText(from: Placed | undefined, to: Placed | undefined): strin
   if (from === to) return "same leader";
   if (sameCity(from, to)) return "same city";
   const d = km(from.point, to.point);
+  if (d === null && from.xy && to.xy) return "no city";
   return d === null ? "no location" : `${Math.round(d).toLocaleString("en-US")} km`;
 }
 

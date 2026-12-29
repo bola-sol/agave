@@ -16,7 +16,7 @@ and longitude as i16 LE hundredths of a degree; then a u32 LE row count, LEB128 
 above and each row's u16 LE city index (65535 where none). Districts in brackets are dropped,
 "Frankfurt am Main" is Frankfurt,
 Tokyo, Hong Kong and Singapore are each one city, a city's point is the one covering the most of
-its addresses, and ranges whose country differs from the country table are left out.
+its addresses, and ranges whose first address is in another country in the country table are left out.
 """
 
 import bisect
