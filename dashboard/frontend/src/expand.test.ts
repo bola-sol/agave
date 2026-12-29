@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aimedAt, EXPANDABLE, hostRequests, hostTrack, isDue, keyedTo, labelledShares, panelOf, PANELS, placed, reach, reachOfBars, reachOfLine, runOf, sharedTrack, shareText, sized, skippedText, slotKeys, slotsWithin, slotTrack, spanAt, stepAt, steppedTo, valueText, type Track } from "./expand";
+import { aimedAt, cellTime, EXPANDABLE, hostRequests, hostTrack, isDue, keyedTo, labelledShares, liveKeys, panelOf, PANELS, peakFrom, placed, reach, reachOfBars, reachOfLine, runOf, seenOf, sharedTrack, shareText, sized, skippedText, slotKeys, slotsWithin, slotTrack, spanAt, stepAt, steppedTo, valueText, type Track } from "./expand";
 import type { HostRange, SlotChart } from "./types";
 
 const MOST_POINTS = 240;
@@ -96,6 +96,72 @@ describe("panelOf", () => {
       const tones = [...PANELS[name].host, ...PANELS[name].slots].map(({ tone }) => tone);
       expect(new Set(tones).size).toBe(tones.length);
     }
+  });
+});
+
+describe("the live window", () => {
+  it("comes first in every panel, which does not open on it", () => {
+    for (const panel of EXPANDABLE) {
+      const { windows, opens } = PANELS[panel];
+      expect([windows[0].live, opens.live, windows.filter(({ live }) => live).length]).toEqual([true, undefined, 1]);
+    }
+  });
+
+  it("reads the ranking figure first, and no tips where there are none", () => {
+    expect(liveKeys(PANELS.replay)).toEqual(["replay", "fill", "compute", "transactions"]);
+    expect(liveKeys(PANELS.transactions)).toEqual(["transactions", "failed", "fees", "tips", "compute"]);
+    expect(liveKeys(panelOf("transactions", false))).toEqual(["transactions", "failed", "fees", "compute"]);
+  });
+
+  it("gives each of its charts a colour of its own", () => {
+    for (const panel of EXPANDABLE) {
+      const tones = (PANELS[panel].live ?? []).map(({ tone }) => tone);
+      expect(new Set(tones).size).toBe(tones.length);
+    }
+  });
+});
+
+describe("seenOf", () => {
+  /** Eight cells, two of them before those shown. */
+  const edges = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+
+  it("leaves the margin out, or as much of it as the chart stopped short", () => {
+    expect([0, 1, 2].map((back) => seenOf(edges, 6, back, null))).toEqual([
+      { from: 2, to: 8 },
+      { from: 1, to: 7 },
+      { from: 0, to: 6 },
+    ]);
+  });
+
+  it("goes back for a moment that has just left", () => {
+    expect(seenOf(edges, 6, 0, 1.5)).toEqual({ from: 1, to: 7 });
+    expect([-3, 5, 9].map((time) => seenOf(edges, 6, 0, time))).toEqual(Array(3).fill({ from: 2, to: 8 }));
+  });
+
+  it("is dragged past what is drawn, either way and by parts of a cell", () => {
+    expect([3.5, -1.5].map((back) => seenOf(edges, 6, back, null))).toEqual([
+      { from: -1.5, to: 4.5 },
+      { from: 3.5, to: 9.5 },
+    ]);
+  });
+});
+
+describe("cellTime", () => {
+  it("falls between uneven cells, and goes on past them at the pace there", () => {
+    expect([0, 1.5, 3, 4, -1].map((cell) => cellTime([0, 200, 600, 800], cell))).toEqual([0, 400, 800, 1_000, -200]);
+  });
+});
+
+describe("peakFrom", () => {
+  const whole: Track = { ...track([1, 2, 1, 3], [9, 4, null, 5]), highSlot: [40, 41, null, 43], peak: { value: 9, time: 0.4, slot: 40 } };
+
+  it("finds the highest step from there on, where the highest was before", () => {
+    expect(peakFrom(whole, 1).peak).toEqual({ value: 5, time: 3.5, slot: 43 });
+    expect(peakFrom(whole, 0)).toBe(whole);
+  });
+
+  it("keeps the highest there is where nothing follows", () => {
+    expect(peakFrom(whole, 4)).toBe(whole);
   });
 });
 
@@ -366,7 +432,7 @@ describe("stepAt", () => {
 
 describe("spanAt", () => {
   it("keeps its steps in place until a new one begins", () => {
-    const [five] = PANELS.replay.windows;
+    const [, five] = PANELS.replay.windows;
     expect(spanAt(five, 1_000_001)).toEqual({ from: 702_000, to: 1_002_000 });
     expect(spanAt(five, 1_002_000)).toEqual({ from: 702_000, to: 1_002_000 });
     expect(spanAt(five, 1_002_001).to).toBe(1_004_000);

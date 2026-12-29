@@ -28,9 +28,13 @@ export interface Seen {
   view: Span;
   /** The furthest a view reaches. */
   bounds: Span;
-  /** The closest zoom, in milliseconds. */
+  /** The closest zoom, in milliseconds; as long as `bounds` or longer, there is none. */
   least: number;
   pick: Pick | null;
+  /** How far right of its place a chart is drawn, as a part of its width. */
+  slid?: () => number;
+  /** Where a drag moves the page and not the view, told how far, as a part of a chart's width. */
+  pull?: { start: () => void; by: (share: number) => void; end: (kept: boolean) => void };
 }
 
 export interface Zoom {
@@ -86,7 +90,8 @@ export function useZoom(
     const timeAt = (x: number): number | null => {
       const chart = box();
       if (chart === null || now.current === null) return null;
-      const share = Math.min(0.9999, Math.max(0, (x - chart.left) / chart.width));
+      const slid = now.current.slid?.() ?? 0;
+      const share = Math.min(0.9999, Math.max(0, (x - chart.left) / chart.width) - slid);
       return frameOf(now.current.axis, now.current.view).timeOf(share);
     };
     const isZoomed = (): boolean => now.current !== null && lengthOf(now.current.view) < lengthOf(now.current.bounds) - 1;
@@ -100,7 +105,8 @@ export function useZoom(
       const rested = event.timeStamp - wheel.at >= WHEEL_REST_MS;
       wheel.at = event.timeStamp;
       // A wheel already scrolling the popup is not taken over by a chart that comes under it.
-      if (!isPlot(event.target) || (!rested && wheel.scrolls && !event.ctrlKey)) {
+      const isFixed = now.current !== null && now.current.least >= lengthOf(now.current.bounds);
+      if (!isPlot(event.target) || isFixed || (!rested && wheel.scrolls && !event.ctrlKey)) {
         wheel.scrolls = true;
         return;
       }
@@ -150,8 +156,9 @@ export function useZoom(
       pinch = fingers.size === 2 && time !== null ? { apart, time, length: lengthOf(now.current.view) } : null;
     };
     let dragging = false;
-    const letGo = (pointer: number): boolean => {
+    const letGo = (pointer: number, kept: boolean): boolean => {
       if (!fingers.delete(pointer)) return false;
+      if (dragging) now.current?.pull?.end(kept);
       press = null;
       pinch = null;
       dragging = false;
@@ -161,7 +168,7 @@ export function useZoom(
       const chart = box();
       if (chart === null || now.current === null) return;
       // Let go outside the charts, which hear of it only now.
-      if (event.buttons === 0) letGo(event.pointerId);
+      if (event.buttons === 0) letGo(event.pointerId, true);
       if (fingers.has(event.pointerId)) {
         fingers.set(event.pointerId, event.clientX);
         if (pinch !== null) {
@@ -172,13 +179,16 @@ export function useZoom(
           show(length >= lengthOf(bounds) ? null : within({ from, to: from + length }, bounds));
           return;
         }
-        if (press !== null && isZoomed() && (dragging || Math.abs(event.clientX - press.x) >= DRAG_PX)) {
+        if (press !== null && (isZoomed() || now.current.pull) && (dragging || Math.abs(event.clientX - press.x) >= DRAG_PX)) {
           if (!dragging) {
             dragging = true;
             charts.setPointerCapture(event.pointerId);
             clearHover();
+            now.current.pull?.start();
           }
-          pan(press.view, (press.x - event.clientX) / chart.width);
+          const share = (event.clientX - press.x) / chart.width;
+          if (now.current.pull) now.current.pull.by(share);
+          else pan(press.view, -share);
           return;
         }
       }
@@ -189,7 +199,7 @@ export function useZoom(
     };
     const onEnd = (event: PointerEvent): void => {
       const time = event.type === "pointerup" && press !== null && !dragging ? timeAt(event.clientX) : null;
-      if (letGo(event.pointerId) && time !== null) onPick({ time, held: true });
+      if (letGo(event.pointerId, event.type === "pointerup") && time !== null) onPick({ time, held: true });
     };
     const onLeave = (): void => {
       if (!dragging) clearHover();

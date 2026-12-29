@@ -23,7 +23,7 @@ export function MomentSlider({
   step,
   aimed,
   onAim,
-  onMoved,
+  onLet,
 }: {
   covered: number;
   /** The part of it the charts are zoomed to, marked instead, on the validator's clock. */
@@ -31,7 +31,8 @@ export function MomentSlider({
   step: number;
   aimed: Aim | null;
   onAim: (aim: Aim | null) => void;
-  onMoved: () => void;
+  /** Let go there. */
+  onLet: (aim: Aim) => void;
 }): ReactElement | null {
   const rewind = useRewind();
   const { live, playing, going } = useRewindState();
@@ -45,11 +46,7 @@ export function MomentSlider({
   const place = (moment: number): number => placed(moment, start, now);
   const marked = view !== null && aimed === null ? view : { from: at - covered - clock, to: at - clock };
   const release = (): void => {
-    if (aimed === null) return;
-    if (aimed === "now") rewind.goLive();
-    else void rewind.goTo(aimed);
-    onAim(null);
-    onMoved();
+    if (aimed !== null) onLet(aimed);
   };
 
   return (

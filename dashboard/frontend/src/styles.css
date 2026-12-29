@@ -13737,6 +13737,28 @@ body {
   gap: 14px;
 }
 
+.live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--good);
+  vertical-align: 1px;
+}
+
+.live-dot.is-past {
+  background: var(--lavender);
+}
+
+.expand-moment b + .expand-behind {
+  margin-left: 0.4em;
+}
+
+.expand-behind {
+  color: var(--text-dim);
+}
+
 /* Another window is on its way; what is drawn is the last one. */
 .expand-tracks.is-moving {
   opacity: 0.45;
@@ -13860,7 +13882,7 @@ body {
   overflow: visible;
 }
 
-.expand-tracks.is-zoomed .expand-plot:active {
+.expand-tracks.is-dragged .expand-plot:active {
   cursor: grabbing;
 }
 
@@ -14187,6 +14209,17 @@ button.skip-row:hover {
     display: block;
     font-size: 11px;
     color: var(--text-dim);
+  }
+}
+
+/* Six windows fit across the narrowest phone. */
+@container expand (max-width: 365px) {
+  .expand-head .toggle-group button {
+    padding-inline: 3px;
+  }
+
+  .live-dot {
+    margin-right: 4px;
   }
 }
 
