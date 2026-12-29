@@ -125,6 +125,13 @@ export function dayText(millis: number): string {
   return DAY.format(new Date(millis));
 }
 
+/** The time of day, after the day where that is not today. */
+export function whenText(millis: number): string {
+  return new Date(millis).toDateString() === new Date().toDateString()
+    ? clockTime(millis)
+    : `${dayText(millis)} ${clockTime(millis)}`;
+}
+
 /** "YYYY-MM-DD HH:MM:SS" in this browser's zone, the form the rewind time field reads back. */
 export function dateTimeText(millis: number): string {
   const at = new Date(millis);

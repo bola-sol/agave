@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXPANDABLE, hostRequests, hostTrack, isDue, labelledSteps, panelOf, PANELS, reach, reachOfBars, reachOfLine, shareText, sized, skippedText, slotKeys, slotTrack, spanAt, stepAt, valueText, type Track } from "./expand";
+import { aimedAt, EXPANDABLE, hostRequests, hostTrack, isDue, keyedTo, labelledSteps, panelOf, PANELS, placed, reach, reachOfBars, reachOfLine, shareText, sized, skippedText, slotKeys, slotTrack, spanAt, stepAt, valueText, type Track } from "./expand";
 import type { HostRange, SlotChart } from "./types";
 
 const MOST_POINTS = 240;
@@ -271,5 +271,42 @@ describe("isDue", () => {
     expect(isDue(last, 100, 4_999, true, 5_000)).toBe(false);
     expect(isDue(last, 100, 5_000, true, 5_000)).toBe(true);
     expect(isDue(last, 100, 10_000, true, 120_000)).toBe(true);
+  });
+});
+
+describe("the slider", () => {
+  const DAY = 86_400_000;
+  const now = 10 * DAY;
+  const start = now - 2 * DAY;
+  const step = 390_000;
+
+  it("places a moment along the recorded span, held to its ends", () => {
+    expect(placed(now - DAY, start, now)).toBe(0.5);
+    expect(placed(start - 1, start, now)).toBe(0);
+    expect(placed(now + 1, start, now)).toBe(1);
+    expect(placed(now, now, now)).toBe(1);
+  });
+
+  it("goes live within a pixel of the end, or a second where a pixel is less", () => {
+    const pixel = (2 * DAY) / 300;
+    expect(aimedAt(now - pixel, start, now, 300)).toBe("now");
+    expect(aimedAt(now - 2 * pixel, start, now, 300)).toBe(now - 2 * pixel);
+    expect(aimedAt(now - 1_000, now - 60_000, now, 300)).toBe("now");
+    expect(aimedAt(now - 1_001, now - 60_000, now, 300)).toBe(now - 1_001);
+  });
+
+  it("moves a step from live and back to it by arrows", () => {
+    expect(keyedTo("ArrowLeft", now, start, now, step)).toBe(now - step);
+    expect(keyedTo("ArrowRight", now - 2 * step, start, now, step)).toBe(now - step);
+    expect(keyedTo("ArrowRight", now - step, start, now, step)).toBe("now");
+    expect(keyedTo("PageUp", now, start, now, step)).toBe(now - 10 * step);
+  });
+
+  it("stops at the ends, and leaves other keys alone", () => {
+    expect(keyedTo("ArrowLeft", start + 1, start, now, step)).toBe(start);
+    expect(keyedTo("Home", now, start, now, step)).toBe(start);
+    expect(keyedTo("End", start, start, now, step)).toBe("now");
+    expect(keyedTo("Tab", now, start, now, step)).toBeNull();
+    expect(keyedTo("toString", now, start, now, step)).toBeNull();
   });
 });

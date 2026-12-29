@@ -909,13 +909,19 @@ body {
 .rw-range::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 2px;
-  background: linear-gradient(to right, var(--border) var(--rw-fill), color-mix(in srgb, var(--lavender) 45%, var(--border)) var(--rw-fill));
+  background: var(
+    --rw-track,
+    linear-gradient(to right, var(--border) var(--rw-fill), color-mix(in srgb, var(--lavender) 45%, var(--border)) var(--rw-fill))
+  );
 }
 
 .rw-range::-moz-range-track {
   height: 4px;
   border-radius: 2px;
-  background: linear-gradient(to right, var(--border) var(--rw-fill), color-mix(in srgb, var(--lavender) 45%, var(--border)) var(--rw-fill));
+  background: var(
+    --rw-track,
+    linear-gradient(to right, var(--border) var(--rw-fill), color-mix(in srgb, var(--lavender) 45%, var(--border)) var(--rw-fill))
+  );
 }
 
 .rw-range::-webkit-slider-thumb {
@@ -925,7 +931,7 @@ body {
   margin-top: -5px;
   border: 2px solid var(--panel);
   border-radius: 50%;
-  background: var(--lavender);
+  background: var(--rw-tone, var(--lavender));
 }
 
 .rw-range::-moz-range-thumb {
@@ -933,7 +939,7 @@ body {
   height: 10px;
   border: 2px solid var(--panel);
   border-radius: 50%;
-  background: var(--lavender);
+  background: var(--rw-tone, var(--lavender));
 }
 
 .rw-tick {
@@ -12864,6 +12870,70 @@ body {
   align-items: center;
   gap: 8px 14px;
   font-size: 12px;
+}
+
+/* Above the title, with the page's own handle; what can be pressed is taller than what is drawn. */
+.expand-slider {
+  --reach: 4px;
+  --rw-tone: var(--accent);
+  position: relative;
+  flex: 0 0 100%;
+  height: 14px;
+  margin-top: -10px;
+}
+
+.expand-slider.is-past {
+  --rw-tone: var(--lavender);
+}
+
+.expand-slider .rw-range {
+  --rw-track: linear-gradient(
+    to right,
+    var(--border) var(--from),
+    color-mix(in srgb, var(--rw-tone) 70%, var(--panel)) var(--from) var(--to),
+    var(--border) var(--to)
+  );
+  position: absolute;
+  top: calc(-1 * var(--reach));
+  height: calc(100% + 2 * var(--reach));
+  margin: 0;
+  touch-action: none;
+}
+
+.expand-slider .rw-range:focus-visible {
+  outline: none;
+}
+
+.expand-slider .rw-range:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--accent);
+}
+
+.expand-slider .rw-range:focus-visible::-moz-range-thumb {
+  outline: 2px solid var(--accent);
+}
+
+.expand-slider .rw-gap {
+  top: calc(50% - 2px);
+}
+
+@media (pointer: coarse) {
+  .expand-slider {
+    --reach: 6px;
+    height: 22px;
+  }
+}
+
+/* Stands in for the moment line while the slider is dragged, in view however far the charts are scrolled. */
+.expand-aimed {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  margin: 0;
+  padding: 14px 0 6px;
+  background: var(--panel);
+  line-height: 20px;
+  font-weight: 500;
 }
 
 .expand-waiting,

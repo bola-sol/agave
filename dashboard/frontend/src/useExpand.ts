@@ -12,7 +12,7 @@ import {
   type Track,
 } from "./expand";
 import type { HostRange, SlotChart } from "./types";
-import { useRequests, useRewindGeneration, useStoreInstance } from "./useStore";
+import { useRequests, useRewind } from "./useStore";
 
 const TICK_MS = 2_000;
 
@@ -55,36 +55,53 @@ function joined(answers: readonly Answer<HostRange>[]): Answer<HostRange> | null
 const isAnswer = <T extends object>(answer: Answer<T> | null): answer is T => typeof answer === "object" && answer !== null;
 
 /** What a panel's expanded view draws, up to the moment the page shows, kept up while it is open.
- *  Reads again for another `panel` object, so it should be one of the module's own. */
+ *  Reads at once when the page moves, and again for another `panel` object, so it should be one of
+ *  the module's own. */
 export function useExpanded(panel: Panel, window: ChartWindow): Expanded {
   const live = useRequests();
-  const shown = useStoreInstance();
-  const generation = useRewindGeneration();
+  const rewind = useRewind();
   const [expanded, setExpanded] = useState<Expanded>({ drawn: null, moving: false });
 
   useEffect(() => {
     const { host, slots, ranked } = panel;
     let stale = false;
-    let busy = false;
+    /** The end of the window being read. */
+    let reading: number | null = null;
+    /** The page moved off that window meanwhile, so its answer is not drawn. */
+    let again = false;
     let asked = false;
     let last: { to: number; at: number } | null = null;
     // Sized once: the pace of slots wavers, and each new size would cut the chart into other steps.
     let span: ChartWindow | null = null;
     setExpanded((was) => ({ ...was, moving: was.drawn !== null }));
 
-    const read = async (): Promise<void> => {
+    const setMoving = (moving: boolean): void =>
+      setExpanded((was) => (was.drawn === null || was.moving === moving ? was : { ...was, moving }));
+
+    const read = async (moved: boolean): Promise<void> => {
       const offset = live.getClockOffset();
       const tip = live.get("summary", "completed_slot");
-      if (busy || offset === null || tip === undefined || live.getConnection() !== "open") return;
+      if (offset === null || tip === undefined || live.getConnection() !== "open") return;
       const pace = live.get("summary", "observed_slot_duration_nanos") ?? live.get("summary", "estimated_slot_duration_nanos");
       if (pace === undefined) return;
       const at = Date.now();
       span ??= sized(window, pace);
       const { step } = span;
       const points = span.millis / step;
-      const { from, to } = spanAt(span, shown.now() - offset);
-      if (!isDue(last, to, at, shown.isLive(), step)) return;
-      busy = true;
+      const { from, to } = spanAt(span, rewind.headed() - offset);
+      const { live: isLive, going } = rewind.getState();
+      if (reading !== null) {
+        if (!moved) return;
+        again = to !== reading;
+        if (again) setMoving(true);
+        return;
+      }
+      if (!isDue(last, to, at, isLive && going === null, step)) {
+        setMoving(false);
+        return;
+      }
+      if (moved) setMoving(true);
+      reading = to;
       asked = true;
       const [hostAnswer, slotAnswer] = await Promise.all([
         Promise.all(
@@ -102,8 +119,13 @@ export function useExpanded(panel: Panel, window: ChartWindow): Expanded {
           }),
         ),
       ]);
-      busy = false;
+      reading = null;
       if (stale) return;
+      if (again) {
+        again = false;
+        void read(true);
+        return;
+      }
       const lost = slotAnswer === "failed" || hostAnswer === "failed";
       // A lost connection is asked again on the next tick, and leaves what is drawn.
       if (!lost) last = { to, at };
@@ -126,18 +148,23 @@ export function useExpanded(panel: Panel, window: ChartWindow): Expanded {
             },
       );
     };
-    void read();
-    const timer = setInterval(() => void read(), TICK_MS);
+    void read(false);
+    const timer = setInterval(() => void read(false), TICK_MS);
+    const unfollow = rewind.subscribe(() => {
+      const { playing, going } = rewind.getState();
+      void read(!playing || going !== null);
+    });
     // A page opened at this address mounts before its socket does, so the first read waits on the feed.
     const unsubscribe = live.subscribe(() => {
-      if (!asked) void read();
+      if (!asked) void read(false);
     });
     return () => {
       stale = true;
       clearInterval(timer);
+      unfollow();
       unsubscribe();
     };
-  }, [live, shown, panel, window, generation]);
+  }, [live, rewind, panel, window]);
 
   return expanded;
 }

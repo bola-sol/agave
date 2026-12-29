@@ -270,6 +270,59 @@ describe("recorded on the validator", () => {
     expect(rewind.at()).toBe(545_000);
   });
 
+  it("stops fetching for a moment the page has moved on from", async () => {
+    const requests = recording([
+      { start: 500_000, blocks: [slotsBlock(500_000, 1_000, 30), slotsBlock(530_000, 1_030, 30), slotsBlock(560_000, 1_060, 30)] },
+      { start: 600_000, blocks: [slotsBlock(600_000, 2_000, 30)] },
+    ]);
+    const rewind = new Rewind(undefined, requests);
+    feed(rewind, 30);
+    rewind.pause();
+    await flush();
+    rewind.seek(580_000);
+    rewind.settle();
+    rewind.seek(610_000);
+    rewind.settle();
+    await flush();
+    expect(requests.reads).toEqual(["500000:0", "600000:0"]);
+    expect(newest(rewind, false)).toBe(2_010);
+  });
+
+  it("is headed for the moment from the first, and never shows the one it left", async () => {
+    const rewind = recorded();
+    const headed: number[] = [];
+    rewind.subscribe(() => headed.push(rewind.headed()));
+    void rewind.goTo(540_000);
+    expect(rewind.getState().going).toBe(540_000);
+    await flush();
+    expect(rewind.getState().going).toBeNull();
+    expect(new Set(headed)).toEqual(new Set([540_000]));
+  });
+
+  it("goes to a moment asked for during playback, and stays there", async () => {
+    const rewind = recorded();
+    void rewind.goTo(540_000);
+    await flush();
+    rewind.play();
+    void rewind.goTo(545_000);
+    await flush();
+    expect(rewind.getState().playing).toBe(false);
+    expect(rewind.at()).toBe(545_000);
+  });
+
+  it.each<[string, (rewind: Rewind) => void]>([
+    ["live", (rewind) => rewind.goLive()],
+    ["playing", (rewind) => rewind.play()],
+    ["a seek", (rewind) => rewind.seek(1_010_000)],
+  ])("drops a move that %s overtakes", async (_, overtake) => {
+    const rewind = recorded();
+    void rewind.goTo(540_000);
+    overtake(rewind);
+    expect(rewind.getState().going).toBeNull();
+    await flush();
+    expect(rewind.at()).not.toBe(540_000);
+  });
+
   it("leaves the view where it moved when a fetch for an earlier place finishes", async () => {
     const requests = recording([{ start: 500_000, blocks: [slotsBlock(500_000, 1_000, 30)] }]);
     const rewind = new Rewind(undefined, requests);
