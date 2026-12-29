@@ -137,6 +137,13 @@ pub fn place(
     }
 }
 
+/// Where the map draws a leader: its point, else one inside its country, which no figure measures.
+fn drawn_at(place: &Place) -> Option<(f64, f64)> {
+    place
+        .point
+        .or_else(|| place.country.and_then(geoip::country_point))
+}
+
 /// Whether two leaders sit in one city; none where either has no city or point to compare.
 fn same_city(a: &Place, b: &Place) -> Option<bool> {
     let registered = |place: &Place| place.source == Source::Registered;
@@ -285,6 +292,7 @@ struct LeaderPath {
     continent: Vec<Option<&'static str>>,
     country: Vec<Option<&'static str>>,
     city: Vec<Option<usize>>,
+    /// Where the map draws each leader; for `Source::Country`, a point inside the country.
     lat: Vec<Option<f64>>,
     lon: Vec<Option<f64>>,
     stake: Vec<u64>,
@@ -370,6 +378,8 @@ impl Collector {
                 (place, staked.get(&key).copied().unwrap_or(0))
             })
             .collect();
+        let drawn: Vec<Option<(f64, f64)>> =
+            places.iter().map(|(place, _)| drawn_at(place)).collect();
         let only: Vec<Place> = places.iter().map(|(place, _)| place.clone()).collect();
         let figures = figures(&info.turns, &only);
         drop(epochs);
@@ -402,13 +412,13 @@ impl Collector {
             continent: places.iter().map(|(place, _)| place.continent).collect(),
             country: places.iter().map(|(place, _)| place.country).collect(),
             city,
-            lat: places
+            lat: drawn
                 .iter()
-                .map(|(place, _)| place.point.map(|(lat, _)| round2(lat)))
+                .map(|at| at.map(|(lat, _)| round2(lat)))
                 .collect(),
-            lon: places
+            lon: drawn
                 .iter()
-                .map(|(place, _)| place.point.map(|(_, lon)| round2(lon)))
+                .map(|at| at.map(|(_, lon)| round2(lon)))
                 .collect(),
             stake: places.iter().map(|(_, stake)| *stake).collect(),
             figures,
@@ -511,7 +521,10 @@ mod tests {
             (country.source, country.continent, country.point),
             (Source::Country, Some("EU"), None)
         );
+        assert_eq!(drawn_at(&country), geoip::country_point("DE"));
+        assert_eq!(drawn_at(&registered), registered.point);
         assert_eq!(place(None, None, None), Place::UNPLACED);
+        assert_eq!(drawn_at(&Place::UNPLACED), None);
         let novosibirsk = city(2, 55.03, 82.92);
         assert_eq!(
             place(None, Some(&novosibirsk), Some("RU")).continent,

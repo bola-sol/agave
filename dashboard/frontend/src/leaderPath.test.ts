@@ -54,7 +54,7 @@ const PLACES: Placed[] = placeLeaders(
     { source: 2, continent: "EU", country: "DE", city: 0, at: [50.11, 8.68], stake: 50 },
     { source: 2, continent: "EU", country: "NL", city: 1, at: [52.37, 4.9], stake: 30 },
     { source: 2, continent: "AS", country: "JP", city: 2, at: [35.69, 139.69], stake: 10 },
-    { source: 1, continent: "NA", country: "US", city: null, at: null, stake: 5 },
+    { source: 1, continent: "NA", country: "US", city: null, at: [39.54, -97.48], stake: 5 },
     { source: 3, continent: "EU", country: "DE", city: 0, at: [50.2, 8.7], stake: 5 },
     { source: 0, continent: null, country: null, city: null, at: null, stake: 0 },
   ]),
@@ -80,7 +80,7 @@ describe("leader path", () => {
 
   it("places and labels leaders", () => {
     expect(PLACES[0]).toMatchObject({ region: "eu", label: "Frankfurt, DE", registered: false, city: 0 });
-    expect(PLACES[3]).toMatchObject({ region: "na", label: "US", xy: null });
+    expect(PLACES[3]).toMatchObject({ region: "na", label: "US", point: null, xy: project(39.54, -97.48) });
     expect(PLACES[4]?.registered).toBe(true);
     expect(PLACES[5]).toMatchObject({ region: null, label: "" });
     expect(project(84, -180)).toEqual([0, 0]);
@@ -97,7 +97,8 @@ describe("leader path", () => {
     expect(hopText(frankfurt, registered)).toBe("same city");
     expect(hopText(frankfurt, amsterdam)).toBe("364 km");
     expect(hopText(frankfurt, frankfurt)).toBe("same leader");
-    expect(hopText(country, frankfurt)).toBe("no location");
+    expect(hopText(country, frankfurt)).toBe("no city");
+    expect(hopText(country, none)).toBe("no location");
     expect(hopText(frankfurt, none)).toBe("no location");
     expect(hopText(undefined, none)).toBe("—");
   });

@@ -342,7 +342,9 @@ left-out list show a country code beside each gossip address, the header shows
 our own with the address behind it,
 and Leader Handoff beside each leader's name, the Cluster page totals stake by
 country and continent, and the finalization share is
-compared with validators in our own country,
+compared with validators in our own country.
+An address with a city in the city table below is in that city's country, since
+the two tables disagree on some addresses; the rest are
 looked up in `geoip/country-ipv4.bin.gz`. That table is DB-IP's
 [IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite),
 December 2026 release, under
@@ -358,13 +360,19 @@ same release and licence, cut down to the networks listed in
 IPv4 rows only; districts in brackets dropped; Tokyo, Hong Kong and Singapore
 each one city; "Frankfurt am Main" shortened to Frankfurt and "Frankfurt (Oder)"
 written out; each city given the point covering most of its addresses, to a
-hundredth of a degree; rows whose country differs from the country table left
-out.
+hundredth of a degree; rows whose first address is in another country in the
+country table left out.
 
-To refresh both:
+A leader with a country and no city is drawn at a point inside the country from
+`geoip/country-points.txt`, the label points of
+[Natural Earth](https://www.naturalearthdata.com)'s 1:10m countries and map
+subunits (public domain). No distance is measured from it.
+
+To refresh them:
 
     python3 geoip/asns.py YYYY-MM
     python3 geoip/generate.py YYYY-MM
+    python3 geoip/points.py
 
 `asns.py` adds the networks hosting a staked mainnet or testnet validator to
 the list and never removes one.

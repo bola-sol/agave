@@ -1,6 +1,6 @@
 //! The country and city of an IPv4 address, from DB-IP's IP to Country Lite and IP to City Lite
 //! (CC BY 4.0) as packed by `geoip/generate.py`. Cities cover only networks hosting a staked
-//! validator.
+//! validator. A point inside each country is Natural Earth's, from `geoip/points.py`.
 
 use {
     flate2::read::GzDecoder,
@@ -9,6 +9,8 @@ use {
 
 static PACKED: &[u8] = include_bytes!("../geoip/country-ipv4.bin.gz");
 static CITY_PACKED: &[u8] = include_bytes!("../geoip/city-ipv4.bin.gz");
+/// A code, latitude and longitude per line.
+static COUNTRY_POINTS: &str = include_str!("../geoip/country-points.txt");
 
 const MAGIC: &[u8] = b"GEO4";
 const CITY_MAGIC: &[u8] = b"GEC1";
@@ -83,12 +85,27 @@ fn table() -> Option<&'static Table> {
         .as_ref()
 }
 
-/// The two-letter code of the country DB-IP places `ip` in; none for IPv6 or an unplaced range.
+/// The two-letter code of the country `ip` is in: its city's, since the two tables can disagree,
+/// else the country table's; none for IPv6 or an unplaced range.
 pub fn country(ip: IpAddr) -> Option<&'static str> {
+    if let Some(city) = city(ip) {
+        return Some(&city.country);
+    }
     let IpAddr::V4(ip) = ip.to_canonical() else {
         return None;
     };
     table()?.country(u32::from(ip))
+}
+
+/// A latitude and longitude inside a country; none for a code without one.
+pub fn country_point(country: &str) -> Option<(f64, f64)> {
+    COUNTRY_POINTS.lines().find_map(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        if fields.next()? != country {
+            return None;
+        }
+        Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+    })
 }
 
 fn city_table() -> Option<&'static CityTable> {
@@ -336,6 +353,50 @@ mod tests {
             .filter(|code| continent(code).is_none())
             .collect();
         assert!(missing.is_empty(), "no continent for {missing:?}");
+    }
+
+    #[test]
+    fn test_every_embedded_country_has_a_point() {
+        let table = decode(PACKED).unwrap();
+        let missing: Vec<&str> = table
+            .codes
+            .iter()
+            .map(String::as_str)
+            .filter(|code| {
+                !country_point(code).is_some_and(|(lat, lon)| {
+                    (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)
+                })
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "no point for {missing:?}; run points.py"
+        );
+        assert_eq!(country_point("ZZ"), None);
+    }
+
+    #[test]
+    fn test_every_city_country_is_in_the_country_table() {
+        let missing: Vec<&str> = city_table()
+            .unwrap()
+            .cities
+            .iter()
+            .map(|city| city.country.as_str())
+            .filter(|country| code(country).is_none())
+            .collect();
+        assert!(missing.is_empty(), "not in the country table: {missing:?}");
+    }
+
+    #[test]
+    fn test_a_city_decides_the_country_before_the_country_table() {
+        let (countries, cities) = (table().unwrap(), city_table().unwrap());
+        for start in countries.starts.iter().chain(&cities.starts) {
+            let expected = cities
+                .city(*start)
+                .map(|city| city.country.as_str())
+                .or_else(|| countries.country(*start));
+            assert_eq!(country(Ipv4Addr::from(*start).into()), expected);
+        }
     }
 
     fn pack(codes: &[&str], rows: &[(u32, u8)]) -> Vec<u8> {
