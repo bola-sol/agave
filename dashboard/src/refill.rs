@@ -34,7 +34,7 @@ pub struct Refilled {
     pub waterfalls: BTreeMap<Slot, SlotWaterfall>,
     pub costs: BTreeMap<Slot, SlotCost>,
     pub fees: BTreeMap<Slot, BlockFees>,
-    /// The host's readings, binned by when each was recorded; `None` with none read, and once the
+    /// The host's readings by the second each was recorded in; `None` with none read, and once the
     /// service has taken them.
     pub host: Option<HostHistory>,
     /// Every slot's row as last recorded; `None` with none read, and once the service has taken it.
@@ -622,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn test_host_readings_are_binned_by_when_they_were_recorded() {
+    fn test_host_readings_are_kept_by_when_they_were_recorded() {
         use crate::{host_history::SeriesKey, meters::Network};
 
         let dir = tempfile::tempdir().unwrap();
@@ -644,12 +644,12 @@ mod tests {
             .range(&[SeriesKey::NetIn], 1_000_000, 1_010_000, 1);
         assert_eq!(range.series[0].mean, [Some(200.0)]);
         assert_eq!(range.series[0].max, [Some(300.0)]);
-        assert_eq!(range.held_from, Some(1_000_000));
+        assert_eq!(range.held_from, Some(1_001_000));
         assert_eq!(refilled.unread, 1);
     }
 
     #[test]
-    fn test_transactions_a_second_are_binned_by_when_they_were_recorded() {
+    fn test_transactions_a_second_are_kept_by_when_they_were_recorded() {
         use crate::host_history::SeriesKey;
 
         let sample = |total: f64| serde_json::json!({ "slot": 1, "total": total, "non_vote_failed": total / 4.0 });
@@ -690,17 +690,13 @@ mod tests {
         });
         let host = refilled.host.unwrap();
         let first = host.range(&[SeriesKey::UdpDrops], 1_000_000, 1_010_000, 1);
-        assert_eq!(first.series[0].mean, [Some(1.0)]);
+        assert_eq!(first.series[0].mean, [Some(10.0)]);
         // Ten dropped in the second run, and nothing of the time between the two.
         let rest = host.range(&[SeriesKey::UdpDrops], 1_010_000, 1_110_000, 10);
         let mut expected = vec![None; 10];
-        expected[9] = Some(1.0);
+        expected[9] = Some(10.0);
         assert_eq!(rest.series[0].mean, expected);
-        assert_eq!(rest.series[0].max, {
-            let mut max = vec![None; 10];
-            max[9] = Some(10.0);
-            max
-        });
+        assert_eq!(rest.series[0].max, expected);
     }
 
     /// The seconds named, each with a reading of the host after what `publish` sends for it.
@@ -732,7 +728,7 @@ mod tests {
     #[test]
     fn test_levels_recorded_on_change_are_weighted_by_time() {
         let dir = tempfile::tempdir().unwrap();
-        // The first step is taken before `publish`, so ten readings fill the second bin.
+        // The first step is taken before `publish`, so ten readings fill ten seconds.
         let refilled = record_from(dir.path(), 1_009_000, |publisher, step| {
             host_seconds(publisher, step, 0..10, |second| {
                 if second == 0 {
