@@ -34,6 +34,10 @@ pub struct SlotEntry {
     /// `None` until the reward certificate is seen, and always under TowerBFT.
     pub reward: Option<Reward>,
     pub left_out: Option<u16>,
+    /// From the leader closing the block to its finalization here. Votor times only a turn's first
+    /// slot from its first shred, so the others have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finality_from_leader_micros: Option<u64>,
 }
 
 /// Apart from the block because a slot fills before it freezes, and a dead slot never freezes.
@@ -84,6 +88,7 @@ impl SlotEntry {
             replayed_millis: None,
             reward: None,
             left_out: None,
+            finality_from_leader_micros: None,
         }
     }
 }
@@ -256,6 +261,7 @@ mod tests {
                     replayed_millis: Some(u64::MAX),
                     reward: Some(Reward::NoCertificate),
                     left_out: Some(u16::MAX),
+                    finality_from_leader_micros: Some(u64::MAX),
                     block: Some(BlockDetail {
                         transactions: u64::MAX,
                         non_vote_transactions: u64::MAX,

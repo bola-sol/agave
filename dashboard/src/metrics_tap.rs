@@ -161,6 +161,9 @@ const SCHEDULER_SLOT_TIMING: &str = "banking_stage_scheduler_slot_timing";
 
 const VOTE_TRACKS: usize = 4096;
 
+/// Our first shred arriving this long after the leader's close means its clock is behind ours.
+pub(crate) const CLOCK_SLACK_MILLIS: u64 = 100;
+
 /// A leader window's first slot at a time, so several minutes of them.
 const FINALITY_SAMPLES: usize = 1024;
 
@@ -266,6 +269,8 @@ pub struct MetricsTap {
 
     /// Held until the collector takes them.
     block_votes: Mutex<VecDeque<BlockVotes>>,
+    /// Microseconds from the leader closing each block to its finalization here, until taken.
+    slot_finalities: Mutex<VecDeque<(Slot, u64)>>,
 
     closed_blocks: Mutex<ClosedBlocks>,
 
@@ -1334,21 +1339,33 @@ impl MetricsTap {
         finality_us: u64,
         now_millis: u64,
     ) {
-        let Some(full_at_nanos) = self
-            .shred_fill(slot)
-            .map(|fill| fill.full_at_nanos)
-            .filter(|nanos| *nanos > 0)
-        else {
+        let Some(fill) = self.shred_fill(slot).filter(|fill| fill.full_at_nanos > 0) else {
             return;
         };
-        let Some(rotor_us) = full_at_nanos
+        let Some(rotor_us) = fill
+            .full_at_nanos
             .checked_sub(closed_at_nanos)
             .and_then(|nanos| nanos.checked_div(1_000))
         else {
             return;
         };
-        self.from_leader
-            .push(now_millis, rotor_us.saturating_add(finality_us));
+        let micros = rotor_us.saturating_add(finality_us);
+        self.from_leader.push(now_millis, micros);
+        // The median bears a clock that runs behind; a figure on its own does not.
+        if rotor_us.saturating_sub(fill.full_millis.saturating_mul(1_000))
+            > CLOCK_SLACK_MILLIS.saturating_mul(1_000)
+        {
+            return;
+        }
+        let mut finalities = locked(&self.slot_finalities);
+        finalities.push_back((slot, micros));
+        if finalities.len() > VOTE_TRACKS {
+            finalities.pop_front();
+        }
+    }
+
+    pub fn take_slot_finalities(&self) -> Vec<(Slot, u64)> {
+        std::mem::take(&mut *locked(&self.slot_finalities)).into()
     }
 
     /// The median time from last shred to our notarize vote over the samples reported in the window.
@@ -3165,6 +3182,28 @@ mod tests {
                 .and_then(|votes| votes.finalized_us),
             Some(89_000)
         );
+    }
+
+    #[test]
+    fn test_each_slots_own_finality_is_taken_once_and_not_from_a_clock_that_is_off() {
+        // Filling took 180 ms, so past 280 the first shred came over 100 after the close.
+        for (closed_before_ms, own) in [(40, true), (279, true), (281, false)] {
+            let tap = MetricsTap::default();
+            full_block_at(&tap, "100i", "180i");
+            finalized_89_ms_after_the_last_shred(&tap);
+            assert!(tap.take_slot_finalities().is_empty(), "no close yet");
+            let closed = FULL_AT_NANOS.saturating_sub(closed_before_ms * 1_000_000);
+            tap.note_block_closed(100, closed);
+            let micros = (closed_before_ms + 89) * 1_000;
+            let expected = if own { vec![(100, micros)] } else { vec![] };
+            assert_eq!(tap.take_slot_finalities(), expected);
+            assert!(tap.take_slot_finalities().is_empty());
+            // The median keeps them all.
+            assert_eq!(
+                tap.finality_from_leader_micros(timestamp(), 60_000),
+                Some(micros)
+            );
+        }
     }
 
     #[test]

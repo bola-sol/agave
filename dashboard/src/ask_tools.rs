@@ -1109,6 +1109,7 @@ mod tests {
             replayed_millis: None,
             reward: None,
             left_out: None,
+            finality_from_leader_micros: None,
         }
     }
 

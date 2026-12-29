@@ -38,6 +38,8 @@ pub struct PackedSlot {
     pub failed: u32,
     /// Basis points of stake in the notarize reward certificate a later footer carried.
     pub notarized: u16,
+    /// From the leader closing the block to its finalization here, or nought for none.
+    pub finality_millis: u16,
 }
 
 impl PackedSlot {
@@ -211,6 +213,7 @@ impl SlotHistory {
                 flags: row.flags & (HAS_CLOCK | FOOTER),
                 time_millis: row.time_millis,
                 notarized: row.notarized,
+                finality_millis: row.finality_millis,
                 ..PackedSlot::default()
             };
         }
@@ -252,6 +255,13 @@ impl SlotHistory {
             row.flags |= HAS_REPLAYED;
             row.replayed_millis = clamp(millis);
         }
+        if let Some(micros) = entry.finality_from_leader_micros {
+            let millis = micros
+                .saturating_add(500)
+                .checked_div(1_000)
+                .unwrap_or_default();
+            row.finality_millis = u16::try_from(millis).unwrap_or(u16::MAX).max(1);
+        }
         if entry.level == SlotLevel::Skipped {
             row.flags &= !BLOCK_PARTS;
         }
@@ -260,7 +270,7 @@ impl SlotHistory {
     }
 
     /// Takes the slots `older` holds into cells from `from`, `count` at a time, and returns how many.
-    /// A cell with this run's block or a newer lap stays; any other takes the recorded row with this run's footer and clock.
+    /// A cell with this run's block or a newer lap stays, but for a finality it lacks; any other takes the recorded row with this run's footer and clock.
     pub fn merge_read_back(&mut self, older: &SlotHistory, from: usize, count: usize) -> usize {
         if older.rows.len() != self.rows.len() {
             return 0;
@@ -277,7 +287,14 @@ impl SlotHistory {
                 continue;
             }
             let (held, ours) = cell;
-            if *held > slot || (*held == slot && ours.flags & HAS_BLOCK != 0) {
+            if *held > slot {
+                continue;
+            }
+            if *held == slot && ours.flags & HAS_BLOCK != 0 {
+                // Votor times no block replayed again, so the recorded finality is the only one.
+                if ours.finality_millis == 0 {
+                    ours.finality_millis = theirs.finality_millis;
+                }
                 continue;
             }
             let mut row = theirs;
@@ -285,6 +302,9 @@ impl SlotHistory {
             if *held == slot {
                 row.flags = (row.flags & !FOOTER) | (ours.flags & FOOTER);
                 row.notarized = ours.notarized;
+                if ours.finality_millis != 0 {
+                    row.finality_millis = ours.finality_millis;
+                }
                 if ours.flags & HAS_CLOCK != 0 {
                     row.flags |= HAS_CLOCK;
                     row.time_millis = ours.time_millis;
@@ -394,6 +414,7 @@ impl SlotHistory {
             recovered: 9_999,
             failed: 99_999,
             notarized: 10_000,
+            finality_millis: 9_999,
         };
     }
 
@@ -449,7 +470,10 @@ impl ReadBack {
             }
             Some(_) if !same_run => {
                 if let Some(cell) = self.history.rows.get_mut(index) {
-                    cell.1 = PackedSlot::default();
+                    cell.1 = PackedSlot {
+                        finality_millis: cell.1.finality_millis,
+                        ..PackedSlot::default()
+                    };
                 }
             }
             Some(row) => kept = Some(row),
@@ -513,7 +537,62 @@ mod tests {
             replayed_millis: None,
             reward: None,
             left_out: None,
+            finality_from_leader_micros: None,
         }
+    }
+
+    fn timed(slot: Slot, block: bool, micros: Option<u64>) -> SlotEntry {
+        SlotEntry {
+            finality_from_leader_micros: micros,
+            ..if block {
+                with_block(slot, 10, 4)
+            } else {
+                entry(slot)
+            }
+        }
+    }
+
+    #[test]
+    fn test_a_finality_is_kept_to_the_millisecond_and_held_to_the_row() {
+        let mut history = SlotHistory::new(64);
+        for (micros, millis) in [
+            (Some(151_499), 151),
+            (Some(151_500), 152),
+            (Some(3), 1),
+            (Some(u64::MAX), u16::MAX),
+        ] {
+            history.record(&timed(10, true, micros));
+            assert_eq!(history.get(10).unwrap().finality_millis, millis);
+        }
+        history.record(&timed(10, true, None));
+        assert_eq!(history.get(10).unwrap().finality_millis, u16::MAX);
+        // A lap later the place is another slot's.
+        history.record(&timed(74, true, None));
+        assert_eq!(history.get(74).unwrap().finality_millis, 0);
+    }
+
+    #[test]
+    fn test_a_finality_read_back_outlives_a_later_run_that_has_none() {
+        let mut fill = ReadBack::new(64);
+        fill.apply(&timed(10, true, Some(150_000)), 1, false);
+        // The next run replays the block again, long after it was finalized.
+        fill.apply(&timed(10, true, None), 2, true);
+        for slot in 11..14 {
+            fill.apply(&timed(slot, true, Some(160_000)), 2, false);
+        }
+        let mut history = SlotHistory::new(64);
+        // Blocks this run had before the merge reached them.
+        history.record(&timed(12, true, None));
+        history.record(&timed(13, true, Some(180_000)));
+        history.record(&timed(11, false, Some(170_000)));
+        history.merge_read_back(fill.history(), 0, 64);
+        let held = |history: &SlotHistory, slot| history.get(slot).unwrap().finality_millis;
+        assert_eq!(
+            [10, 11, 12, 13].map(|slot| held(&history, slot)),
+            [150, 170, 160, 180]
+        );
+        history.record(&timed(10, true, None));
+        assert_eq!(held(&history, 10), 150);
     }
 
     #[test]

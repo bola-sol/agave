@@ -242,6 +242,17 @@ impl Collector {
             self.block_lives
                 .note_votes(votes.slot, votes.vote_us, votes.finalized_us);
         }
+        for (slot, micros) in self.metrics_tap.take_slot_finalities() {
+            if self.slots.get(slot).is_none() {
+                continue;
+            }
+            let updated = self.slots.update(slot, |entry| {
+                entry.finality_from_leader_micros = Some(micros);
+            });
+            if let Some(entry) = updated {
+                self.publish_slot(&entry);
+            }
+        }
         if let Some(read_to) = read_to {
             self.certificates.walk = Some((floor, read_to));
         }
