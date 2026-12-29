@@ -97,6 +97,9 @@ pub struct ChartParams {
     /// The validator whose own skips to list.
     #[serde(default)]
     pub identity: Option<String>,
+    /// The most slots the window may hold for each of them to be sent.
+    #[serde(default)]
+    pub each: usize,
 }
 
 impl ChartParams {
@@ -154,6 +157,29 @@ pub struct SkippedTurn {
     pub gap_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotState {
+    Block,
+    /// A block replayed while catching up, so without its replay time or time to full.
+    CatchingUp,
+    Skipped,
+    Arriving,
+}
+
+/// Slots in a row, one entry each: the window's, with as many again either side as there is room for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EachSlot {
+    pub first: Slot,
+    /// When each began to arrive; `None` for a skipped one, or one with no clock.
+    pub at: Vec<Option<u64>>,
+    /// `None` where the slot is not held.
+    pub state: Vec<Option<SlotState>>,
+    /// A row per series, in the order asked. `Skipped` is all or nothing, and only for a slot of
+    /// the window.
+    pub values: Vec<Vec<Option<u64>>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SlotChart {
     pub from: u64,
@@ -169,6 +195,10 @@ pub struct SlotChart {
     pub top: Vec<TopBlock>,
     /// `None` unless `Skipped` is asked for.
     pub skips: Option<SkipReport>,
+    /// The lowest and highest slot begun in the window.
+    pub window: Option<(Slot, Slot)>,
+    /// `None` where the window holds more slots than the request's `each`.
+    pub each: Option<EachSlot>,
 }
 
 /// Who skipped the window's slots.
@@ -454,10 +484,18 @@ impl<'a> Skips<'a> {
         active
     }
 
-    fn finish(mut self) -> (SeriesChart, SkipReport) {
+    /// The share skipped, who skipped, and the slots active leaders did, lowest first.
+    fn finish(mut self) -> (SeriesChart, SkipReport, Vec<Slot>) {
         let active = self.active();
         let is_active = |turn: usize| active.get(turn).copied().unwrap_or_default();
         let series = self.series(is_active);
+        let counted = self
+            .skips
+            .iter()
+            .rev()
+            .filter(|skip| is_active(skip.turn))
+            .map(|skip| skip.slot)
+            .collect();
         let slots = self.skips.len();
         let mut slots_of = vec![0usize; self.turns.len()];
         for skip in &self.skips {
@@ -522,7 +560,7 @@ impl<'a> Skips<'a> {
                     .fold(0, |sum, tally| tally.slots.saturating_add(sum)),
             },
         };
-        (series, report)
+        (series, report, counted)
     }
 
     /// The skips of active leaders over every decided slot, in parts per million.
@@ -607,6 +645,7 @@ struct Building<'a> {
     top_len: usize,
     held_from: Option<u64>,
     first_slot: Vec<Option<Slot>>,
+    window: Option<(Slot, Slot)>,
     /// A run of steps per series.
     steps: Vec<Vec<Step>>,
     peaks: Vec<Option<Peak>>,
@@ -650,6 +689,7 @@ impl<'a> Building<'a> {
             top_len,
             held_from: None,
             first_slot: vec![None; steps],
+            window: None,
             steps: vec![vec![Step::default(); steps]; params.series.len()],
             peaks: vec![None; params.series.len()],
             top: Vec::new(),
@@ -684,6 +724,7 @@ impl<'a> Building<'a> {
         if let Some(first) = self.first_slot.get_mut(index) {
             *first = Some(slot);
         }
+        self.window = Some((slot, self.window.map_or(slot, |(_, highest)| highest)));
         for ((value, steps), peak) in values.iter().zip(&mut self.steps).zip(&mut self.peaks) {
             let (Some(value), Some(step)) = (*value, steps.get_mut(index)) else {
                 continue;
@@ -721,8 +762,12 @@ impl<'a> Building<'a> {
         );
     }
 
-    fn finish(self) -> SlotChart {
-        let (skipped, skips) = self.skips.map(Skips::finish).unzip();
+    /// The reply without `each`, and the slots active leaders skipped, lowest first.
+    fn finish(self) -> (SlotChart, Vec<Slot>) {
+        let (skipped, skips, counted) = match self.skips.map(Skips::finish) {
+            Some((series, report, counted)) => (Some(series), Some(report), counted),
+            None => (None, None, Vec::new()),
+        };
         let series = self
             .params
             .series
@@ -759,7 +804,7 @@ impl<'a> Building<'a> {
                 }
             })
             .collect();
-        SlotChart {
+        let chart = SlotChart {
             from: self.params.from,
             to: self.params.to,
             step_ms: self.step_ms,
@@ -768,7 +813,77 @@ impl<'a> Building<'a> {
             series,
             top: self.top,
             skips,
+            window: self.window,
+            each: None,
+        };
+        (chart, counted)
+    }
+}
+
+/// Every slot of the window from `lowest` to `highest`, where they are few enough. `counted` is the
+/// slots active leaders skipped, lowest first.
+fn each_slot(
+    history: &SlotHistory,
+    params: &ChartParams,
+    (lowest, highest): (Slot, Slot),
+    counted: &[Slot],
+) -> Option<EachSlot> {
+    let most = MAX_POINTS as u64;
+    let run = highest.saturating_sub(lowest).saturating_add(1);
+    if run > most.min(params.each as u64) {
+        return None;
+    }
+    let margin = most.saturating_sub(run).checked_div(2).unwrap_or_default();
+    let first = lowest.saturating_sub(margin);
+    let end = highest
+        .saturating_add(margin)
+        .saturating_add(1)
+        .min(params.before);
+    let rows: Vec<(Slot, Option<&PackedSlot>, Option<SlotState>)> = (first..end)
+        .map(|slot| {
+            let row = history.get(slot);
+            (slot, row, row.map(|row| state_of(history, slot, row)))
+        })
+        .collect();
+    let value = |key: SeriesKey, slot: Slot, row: &PackedSlot, state: SlotState| match (key, state)
+    {
+        (SeriesKey::Skipped, SlotState::Block) => Some(0),
+        (SeriesKey::Skipped, SlotState::Skipped) => {
+            counted.binary_search(&slot).is_ok().then_some(PARTS)
         }
+        _ => key.read(history, slot, row),
+    };
+    Some(EachSlot {
+        first,
+        at: rows
+            .iter()
+            .map(|(_, row, state)| {
+                row.filter(|row| row.flags & HAS_CLOCK != 0 && *state != Some(SlotState::Skipped))
+                    .map(|row| row.time_millis)
+            })
+            .collect(),
+        values: params
+            .series
+            .iter()
+            .map(|key| {
+                rows.iter()
+                    .map(|(slot, row, state)| value(*key, *slot, (*row)?, (*state)?))
+                    .collect()
+            })
+            .collect(),
+        state: rows.iter().map(|(_, _, state)| *state).collect(),
+    })
+}
+
+fn state_of(history: &SlotHistory, slot: Slot, row: &PackedSlot) -> SlotState {
+    if row.level == SlotLevel::Skipped as u8 {
+        SlotState::Skipped
+    } else if row.level == SlotLevel::Incomplete as u8 {
+        SlotState::Arriving
+    } else if history.replay_counts(slot, row) {
+        SlotState::Block
+    } else {
+        SlotState::CatchingUp
     }
 }
 
@@ -808,12 +923,19 @@ pub fn chart(
         }
         end = start;
     }
-    Some(building.finish())
+    let (mut chart, counted) = building.finish();
+    if let Some(window) = chart.window.filter(|_| params.each > 0) {
+        chart.each = each_slot(&*history.read().ok()?, params, window, &counted);
+    }
+    Some(chart)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use {
+        super::*,
+        crate::history::{CATCH_UP, READ_BACK},
+    };
 
     const AT: u64 = 1_764_000_000_000;
 
@@ -840,6 +962,7 @@ mod tests {
             points,
             top: 0,
             identity: None,
+            each: 0,
         }
     }
 
@@ -1540,6 +1663,136 @@ mod tests {
         );
         assert_eq!(chart.step_ms, 3);
         assert_eq!(chart.series[0].max, [None, None, None, Some(4)]);
+    }
+
+    /// Slots 8 to 15 a second apart, 12 skipped, 14 caught up on and 15 still arriving.
+    fn eight_slots() -> SlotHistory {
+        let mut history = SlotHistory::new(64);
+        for slot in 8..=14 {
+            block(
+                &mut history,
+                slot,
+                AT.saturating_add(slot.saturating_mul(1000)),
+                slot as u32,
+            );
+        }
+        skip(&mut history, 12..=12);
+        history.record_test_row(12, |row| row.flags = 0);
+        history.record_test_row(14, |row| row.flags |= READ_BACK | CATCH_UP);
+        history.record_test_row(15, |row| {
+            row.flags = HAS_CLOCK;
+            row.time_millis = AT.saturating_add(15_000);
+        });
+        history
+    }
+
+    #[test]
+    fn test_each_slot_comes_with_its_state_its_clock_and_its_figures() {
+        use SlotState::{Arriving, Block, CatchingUp, Skipped};
+
+        let keys = [SeriesKey::Replay, SeriesKey::Compute, SeriesKey::Skipped];
+        let mut asked = params(&keys, 17, AT.saturating_add(20_000), 1);
+        asked.each = 8;
+        let chart = chart(&RwLock::new(eight_slots()), &schedule(&[]), &asked).unwrap();
+        assert_eq!(chart.window, Some((8, 15)));
+        let each = chart.each.unwrap();
+        // Room either side, but slot 0 is the first and `before` is past the last.
+        assert_eq!((each.first, each.state.len()), (0, 17));
+        assert_eq!(each.state[..8], [None; 8]);
+        assert_eq!(
+            each.state[8..],
+            [
+                Block, Block, Block, Block, Skipped, Block, CatchingUp, Arriving
+            ]
+            .map(Some)
+            .into_iter()
+            .chain([None])
+            .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            each.at[11..14],
+            [Some(AT + 11_000), None, Some(AT + 13_000)]
+        );
+        assert_eq!(
+            each.values[0][11..],
+            [Some(11), None, Some(13), None, None, None]
+        );
+        assert_eq!(
+            each.values[1][11..],
+            [Some(110), None, Some(130), Some(140), None, None]
+        );
+        assert_eq!(
+            each.values[2][11..],
+            [Some(0), Some(PARTS), Some(0), None, None, None]
+        );
+    }
+
+    #[test]
+    fn test_each_slot_is_left_out_where_the_window_holds_more_than_asked_for() {
+        let history = RwLock::new(eight_slots());
+        let mut asked = params(&[SeriesKey::Replay], 17, AT.saturating_add(20_000), 1);
+        for (each, sent) in [(0, false), (7, false), (8, true), (usize::MAX, true)] {
+            asked.each = each;
+            let chart = chart(&history, &[], &asked).unwrap();
+            assert_eq!(chart.window, Some((8, 15)), "{each}");
+            assert_eq!(chart.each.is_some(), sent, "{each}");
+        }
+        asked.from = AT.saturating_add(16_000);
+        let empty = chart(&history, &[], &asked).unwrap();
+        assert_eq!((empty.window, empty.each), (None, None));
+    }
+
+    #[test]
+    fn test_the_slots_sent_reach_past_the_window_on_both_sides_and_stay_within_the_most() {
+        let mut history = SlotHistory::new(1024);
+        for slot in 100..=900 {
+            block(&mut history, slot, AT.saturating_add(slot), 1);
+        }
+        let mut asked = params(&[SeriesKey::Replay], 901, AT.saturating_add(464), 1);
+        asked.from = AT.saturating_add(400);
+        asked.each = MAX_POINTS;
+        let each = chart_of(history, &asked).each.unwrap();
+        assert_eq!((each.first, each.state.len()), (312, MAX_POINTS));
+    }
+
+    #[test]
+    fn test_a_clock_far_off_its_neighbours_leaves_the_steps_and_not_the_slots() {
+        let mut history = SlotHistory::new(1024);
+        for slot in 100..=900 {
+            block(&mut history, slot, AT.saturating_add(slot), 1);
+        }
+        // Repaired late, so clocked among slots hundreds after it.
+        history.record_test_row(120, |row| row.time_millis = AT.saturating_add(710));
+        let mut asked = params(&[SeriesKey::Replay], 901, AT.saturating_add(764), 1);
+        asked.from = AT.saturating_add(700);
+        asked.each = MAX_POINTS;
+        let chart = chart_of(history, &asked);
+        assert_eq!((chart.window, chart.each), (Some((120, 763)), None));
+        assert_eq!(chart.series[0].mean, [Some(1.0)]);
+    }
+
+    #[test]
+    fn test_a_slot_skipped_while_its_leader_was_down_has_no_share() {
+        let mut history = SlotHistory::new(64);
+        block(&mut history, 11, AT, 1);
+        skip(&mut history, 12..=17);
+        block(&mut history, 18, AT.saturating_add(500), 1);
+        let mut asked = params(&[SeriesKey::Skipped], 20, AT.saturating_add(1000), 1);
+        asked.each = MAX_POINTS;
+        let epochs = schedule(&[(3, "gone"), (4, "late")]);
+        let each = chart(&RwLock::new(history), &epochs, &asked)
+            .unwrap()
+            .each
+            .unwrap();
+        assert_eq!(
+            each.values[0][12..18],
+            [None, None, None, None, Some(PARTS), Some(PARTS)]
+        );
+        assert!(
+            each.state[12..18]
+                .iter()
+                .all(|state| *state == Some(SlotState::Skipped))
+        );
     }
 
     #[test]
