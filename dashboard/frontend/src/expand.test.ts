@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aimedAt, EXPANDABLE, hostRequests, hostTrack, isDue, keyedTo, labelledSteps, panelOf, PANELS, placed, reach, reachOfBars, reachOfLine, shareText, sized, skippedText, slotKeys, slotTrack, spanAt, stepAt, valueText, type Track } from "./expand";
+import { aimedAt, EXPANDABLE, hostRequests, hostTrack, isDue, keyedTo, labelledShares, panelOf, PANELS, placed, reach, reachOfBars, reachOfLine, runOf, shareText, sized, skippedText, slotKeys, slotsWithin, slotTrack, spanAt, stepAt, steppedTo, valueText, type Track } from "./expand";
 import type { HostRange, SlotChart } from "./types";
 
 const MOST_POINTS = 240;
@@ -40,10 +40,10 @@ const [replay, fill] = PANELS.replay.slots;
 const [netIn, , drops] = PANELS.network.host;
 
 const track = (mean: (number | null)[], high: (number | null)[]): Track => ({
-  from: 0,
-  step: 1,
+  edges: [...mean.keys(), mean.length],
   mean,
   high,
+  latest: mean.at(-1) ?? null,
   highSlot: null,
   average: 0,
   peak: { value: Math.max(...high.map((value) => value ?? 0)), time: 0, slot: null },
@@ -57,7 +57,7 @@ describe("PANELS", () => {
       for (const { millis, step } of windows) {
         expect(millis % step).toBe(0);
         expect(millis / step).toBeLessThanOrEqual(MOST_POINTS);
-        if (host.length > 0) expect(step % 10_000).toBe(0);
+        if (host.length > 0) expect(step % 1_000).toBe(0);
       }
     }
   });
@@ -130,10 +130,10 @@ describe("shareText", () => {
   });
 });
 
-describe("labelledSteps", () => {
+describe("labelledShares", () => {
   it("leaves out a label too near the last one", () => {
-    expect(labelledSteps([], 240)).toEqual([]);
-    expect(labelledSteps([10, 45, 46, 81, 239], 240)).toEqual([10, 46, 239]);
+    expect(labelledShares([])).toEqual([]);
+    expect(labelledShares([0.05, 0.19, 0.2, 0.34, 0.99])).toEqual([0.05, 0.2, 0.99]);
   });
 });
 
@@ -170,10 +170,10 @@ describe("hostRequests", () => {
 describe("slotTrack", () => {
   it("shows a block's figures in the unit named, with the server's average and peak", () => {
     expect(slotTrack(chart, replay)).toEqual({
-      from: 10_000,
-      step: 1_000,
+      edges: [10_000, 11_000, 12_000, 13_000],
       mean: [8, 4, null],
       high: [32, 5, null],
+      latest: 4,
       highSlot: [6, 9, null],
       average: 7,
       peak: { value: 32, time: 10_400, slot: 6 },
@@ -183,6 +183,77 @@ describe("slotTrack", () => {
   it("is null for a figure without a reading or not in the reply", () => {
     expect(slotTrack(chart, fill)).toBeNull();
     expect(slotTrack(chart, netIn)).toBeNull();
+  });
+});
+
+/** The slots begun in the window, 6 of them skipped, and one either side. */
+const oneByOne: SlotChart = {
+  ...chart,
+  series: [
+    chart.series[0],
+    { key: "skipped", mean: [500_000], max: [null], max_slot: [6], average: 250_000, peak: { value: 500_000, slot: 6, at: 11_000 } },
+  ],
+  window: [5, 8],
+  each: {
+    first: 4,
+    at: [9_000, 10_000, null, 12_000, 12_500, 13_000],
+    state: ["block", "block", "skipped", "block", "arriving", "block"],
+    values: [
+      [9_000, 8_000, null, 32_000, null, 1_000],
+      [null, 0, 1_000_000, 0, null, null],
+    ],
+  },
+};
+
+describe("slots one by one", () => {
+  const run = runOf(oneByOne);
+  const skipped = PANELS.slots.slots[0];
+
+  it("is asked of a validator that may not send them", () => {
+    expect(runOf(chart)).toBeNull();
+    expect(runOf({ ...chart, each: null })).toBeNull();
+    expect(run).toMatchObject({ first: 4, starts: [9_000, 10_000, 11_000, 12_000, 12_500, 13_000, 13_800] });
+  });
+
+  it("draws each slot's own figure, the newest of the window as the latest", () => {
+    expect(slotTrack(oneByOne, replay, run)).toMatchObject({
+      edges: run?.starts,
+      mean: [9, 8, null, 32, null, 1],
+      high: [9, 8, null, 32, null, 1],
+      latest: 32,
+      average: 7,
+      peak: { value: 32, slot: 6 },
+    });
+  });
+
+  it("reads a skipped slot as skipped whole, whatever share of its step was", () => {
+    expect(slotTrack(oneByOne, skipped, run)).toMatchObject({
+      mean: [null, 0, 100, 0, null, null],
+      average: 25,
+      peak: { value: 100, time: 11_000, slot: 6 },
+    });
+  });
+
+  it("names the first and last slot begun in view", () => {
+    if (run === null) throw new Error("no run");
+    expect(slotsWithin(run, { from: 10_000, to: 12_500 })).toEqual([5, 7]);
+    expect(slotsWithin(run, { from: 10_100, to: 10_200 })).toBeNull();
+  });
+});
+
+describe("steppedTo", () => {
+  const edges = [0, 100, 400, 500];
+
+  it("goes to the middle of the next step or slot, however long", () => {
+    expect(steppedTo(edges, 20, 1)).toBe(250);
+    expect(steppedTo(edges, 250, -1)).toBe(50);
+    expect(steppedTo(edges, 499, 0)).toBe(450);
+  });
+
+  it("goes on past what is drawn, for the view to follow", () => {
+    expect(steppedTo(edges, 450, 1)).toBe(550);
+    expect(steppedTo(edges, 50, -1)).toBe(-50);
+    expect(steppedTo(edges, 900, -1)).toBe(800);
   });
 });
 
@@ -198,6 +269,19 @@ describe("hostTrack", () => {
 
   it("is null without a reading", () => {
     expect(hostTrack(range, drops)).toBeNull();
+  });
+
+  it("does not carry dropped packets into a second without a reading", () => {
+    const mean = [0, 500, null, 0];
+    const seconds = { ...range, step_ms: 1_000, series: [{ key: "udp_drops", mean, max: mean }] };
+    expect(hostTrack(seconds, PANELS.network.host[2])?.mean).toEqual(mean);
+  });
+
+  it("draws over the second a reading drifted past, and leaves a real gap", () => {
+    const mean = [null, 1, null, 3, null, null, 6, null].map((value) => value && value * 2 ** 20);
+    const seconds = { ...range, step_ms: 1_000, series: [{ key: "net_in", mean, max: mean }] };
+    expect(hostTrack(seconds, netIn)).toMatchObject({ mean: [null, 1, 1, 3, null, null, 6, null], latest: 6 });
+    expect(hostTrack({ ...seconds, step_ms: 2_000 }, netIn)?.mean).toEqual([null, 1, null, 3, null, null, 6, null]);
   });
 });
 

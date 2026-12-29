@@ -13652,6 +13652,25 @@ body {
   font-weight: 500;
 }
 
+/* Always there, and never wider than what is left, so zooming does not move the heading. */
+.expand-zoom {
+  display: flex;
+  flex: 1 1 0;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.expand-zoom span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.expand-zoom :is(b, i) {
+  font: inherit;
+}
+
 .expand-waiting,
 .expand-note {
   margin: 0;
@@ -13698,6 +13717,7 @@ body {
   gap: 14px;
 }
 
+.expand-zoom button,
 .expand-moment-go > *,
 .expand-sub button {
   padding: 0;
@@ -13815,10 +13835,16 @@ body {
   color: var(--text-dim);
 }
 
+.expand-plot > .expand-empty {
+  position: absolute;
+  top: 0;
+}
+
 .expand-plot {
   position: relative;
   padding-left: 44px;
   touch-action: pan-y;
+  user-select: none;
   cursor: crosshair;
 }
 
@@ -13827,11 +13853,35 @@ body {
   outline-offset: 4px;
 }
 
-.expand-plot svg {
+.expand-plot > svg {
   display: block;
   width: 100%;
   height: 80px;
   overflow: visible;
+}
+
+.expand-tracks.is-zoomed .expand-plot:active {
+  cursor: grabbing;
+}
+
+.expand-turns {
+  fill: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.expand-turn {
+  fill: color-mix(in srgb, var(--text) 13%, transparent);
+}
+
+.expand-blocks {
+  fill: color-mix(in srgb, var(--tone) 72%, var(--panel));
+}
+
+.expand-block {
+  fill: var(--tone);
+}
+
+.expand-gone {
+  fill: var(--bad);
 }
 
 .expand-tick {
@@ -14040,7 +14090,9 @@ button.skip-row:hover {
     text-overflow: ellipsis;
   }
 
-  .expand-cross-gap {
+  .expand-cross-gap,
+  .expand-zoom .is-counted,
+  .expand-x-slots {
     display: none;
   }
 

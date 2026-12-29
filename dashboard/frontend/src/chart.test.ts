@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bars, ceiling, figure, paths } from "./chart";
+import { bars, blocks, ceiling, figure, paths } from "./chart";
 
 describe("figure", () => {
   it("keeps about three figures at any size", () => {
@@ -30,6 +30,10 @@ describe("paths", () => {
     });
   });
 
+  it("puts each reading where it is told to", () => {
+    expect(paths([0, 100], 100, 200, 100, (index) => 0.25 + index / 4).line).toBe("M50.0,100.0L100.0,0.0");
+  });
+
   it("breaks both where a span has no reading", () => {
     const { line, area } = paths([50, 50, null, 100, 100], 100, 400, 100);
     expect(line).toBe("M0.0,50.0L100.0,50.0M300.0,0.0L400.0,0.0");
@@ -50,5 +54,11 @@ describe("bars", () => {
   it("stands one in the middle of each step with something to show", () => {
     expect(bars([4, 0, null, 8], 8, 400, 80)).toBe("M50.0,80V40.0M350.0,80V0.0");
     expect(bars([0, null], 1, 400, 80)).toBe("");
+  });
+});
+
+describe("blocks", () => {
+  it("stands one in each cell with something to show, held to the top", () => {
+    expect(blocks([50, 0, null, 900], 100, 400, 80)).toBe("M9.00,80V40.0h82.00V80ZM309.00,80V0.0h82.00V80Z");
   });
 });

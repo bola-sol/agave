@@ -21,9 +21,10 @@ export function paths(
   top: number,
   width: number,
   height: number,
+  /** Where each value stands, from 0 to 1; evenly from edge to edge without it. */
+  placed: (index: number) => number = (index) => (values.length > 1 ? index / (values.length - 1) : 0),
 ): { line: string; area: string } {
-  const step = values.length > 1 ? width / (values.length - 1) : 0;
-  const x = (index: number): string => (index * step).toFixed(1);
+  const x = (index: number): string => (placed(index) * width).toFixed(1);
   let line = "";
   let area = "";
   let last: number | null = null;
@@ -59,5 +60,22 @@ export function bars(values: readonly (number | null)[], top: number, width: num
         ? ""
         : `M${((index + 0.5) * step).toFixed(1)},${height}V${(height - (value / top) * height).toFixed(1)}`,
     )
+    .join("");
+}
+
+/** The part of a cell left clear beside its block. */
+const CLEAR = 0.18;
+
+/** A block up from the base in each of the evenly spaced cells that has something to show, no taller
+ *  than the box. */
+export function blocks(values: readonly (number | null)[], top: number, width: number, height: number): string {
+  const cell = width / values.length;
+  return values
+    .map((value, index) => {
+      if (value === null || value <= 0) return "";
+      const left = (index + CLEAR / 2) * cell;
+      const up = height - (Math.min(value, top) / top) * height;
+      return `M${left.toFixed(2)},${height}V${up.toFixed(1)}h${(cell * (1 - CLEAR)).toFixed(2)}V${height}Z`;
+    })
     .join("");
 }

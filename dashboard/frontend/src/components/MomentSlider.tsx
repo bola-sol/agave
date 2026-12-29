@@ -3,11 +3,15 @@ import { aimedAt, keyedTo, placed, type Aim } from "../expand";
 import { whenText } from "../format";
 import { useWallClock } from "../useNow";
 import { useRequests, useRewind, useRewindState } from "../useStore";
+import type { Span } from "../chartZoom";
 
 const LEAST_HELD_MS = 60_000;
 
 /** The handle's width in `.rw-range`; its middle travels the bar less this. */
 const HANDLE = 14;
+
+/** The least of the bar marked, so a few seconds of two days still show. */
+const LEAST_MARK = 3;
 
 const along = (share: number): string => `calc(${HANDLE / 2}px + ${share} * (100% - ${HANDLE}px))`;
 
@@ -15,12 +19,15 @@ const along = (share: number): string => `calc(${HANDLE / 2}px + ${share} * (100
  *  The page moves when it is let go. */
 export function MomentSlider({
   covered,
+  view,
   step,
   aimed,
   onAim,
   onMoved,
 }: {
   covered: number;
+  /** The part of it the charts are zoomed to, marked instead, on the validator's clock. */
+  view: Span | null;
   step: number;
   aimed: Aim | null;
   onAim: (aim: Aim | null) => void;
@@ -36,6 +43,7 @@ export function MomentSlider({
   const atNow = aimed === "now" || (aimed === null && live && going === null);
   const at = atNow ? now : Math.min(now, Math.max(start, typeof aimed === "number" ? aimed : rewind.headed()));
   const place = (moment: number): number => placed(moment, start, now);
+  const marked = view !== null && aimed === null ? view : { from: at - covered - clock, to: at - clock };
   const release = (): void => {
     if (aimed === null) return;
     if (aimed === "now") rewind.goLive();
@@ -55,7 +63,7 @@ export function MomentSlider({
         max={now}
         step="any"
         value={at}
-        style={{ "--from": along(place(at - covered)), "--to": along(place(at)) } as CSSProperties}
+        style={{ "--from": along(place(marked.from + clock)), "--to": `max(${along(place(marked.to + clock))}, ${along(place(marked.from + clock))} + ${LEAST_MARK}px)` } as CSSProperties}
         onChange={({ target }) => onAim(aimedAt(Number(target.value), start, now, target.clientWidth - HANDLE))}
         onKeyDown={(event) => {
           const next = keyedTo(event.key, at, start, now, step);
