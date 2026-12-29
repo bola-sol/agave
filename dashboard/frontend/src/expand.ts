@@ -1,7 +1,8 @@
 /** The expanded view of a panel: its figures over a window, a chart each on one time axis. */
 
 import { ceiling, figure as amount } from "./chart";
-import type { HostRange, SkippedTurn, SlotChart } from "./types";
+import type { EachSlot, HostRange, SkippedTurn, SlotChart } from "./types";
+import { indexAt, slotStarts, type Span } from "./chartZoom";
 
 export type Expandable = "slots" | "replay" | "network" | "machine" | "transactions";
 
@@ -14,7 +15,7 @@ const HOUR = 60 * MINUTE;
 export interface ChartWindow {
   label: string;
   millis: number;
-  /** Divides the window, and for the machine's readings is whole ten-second bins. */
+  /** Divides the window, and is whole seconds, as the machine's readings are kept. */
   step: number;
   /** Holds an epoch's slots, so its length follows their pace; see `sized`. */
   epoch?: boolean;
@@ -63,6 +64,8 @@ export interface Panel {
   skips?: boolean;
   /** Said under the charts, after what the line and the shade are. */
   note?: string;
+  /** Said instead once each slot has a bar of its own. */
+  closeNote?: string;
 }
 
 /** As the network card counts them. */
@@ -72,20 +75,20 @@ const PER_SOL = 1 / 1e9;
 
 const HOUR_WINDOW: ChartWindow = { label: "1 hour", millis: HOUR, step: 20 * SECOND };
 const SIX_HOURS: ChartWindow = { label: "6 hours", millis: 6 * HOUR, step: 2 * MINUTE };
-const REPLAY_QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 5 * SECOND };
-const HOST_QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 10 * SECOND };
+const QUARTER: ChartWindow = { label: "15 min", millis: 15 * MINUTE, step: 5 * SECOND };
 /** An epoch's slots, and how long they take at 216 ms each. */
 const EPOCH_SLOTS = 432_000;
 const EPOCH: ChartWindow = { label: "1 epoch", millis: 239 * 390 * SECOND, step: 390 * SECOND, epoch: true };
 
 const MOST_POINTS = 240;
-const HOST_BIN = 10 * SECOND;
+/** What the steps of an epoch are whole counts of. */
+const ROUND_STEP = 10 * SECOND;
 
 /** The window at the pace of slots now, cut to whole steps so it does not reach past what is held. */
 export function sized(window: ChartWindow, slotNanos: number): ChartWindow {
   if (!window.epoch) return window;
   const span = (EPOCH_SLOTS * slotNanos) / 1e6;
-  const step = Math.max(1, Math.ceil(span / MOST_POINTS / HOST_BIN)) * HOST_BIN;
+  const step = Math.max(1, Math.ceil(span / MOST_POINTS / ROUND_STEP)) * ROUND_STEP;
   return { ...window, step, millis: Math.max(1, Math.floor(span / step)) * step };
 }
 
@@ -161,8 +164,8 @@ export const PANELS: Record<Expandable, Panel> = {
   },
   replay: {
     title: "Replay over time",
-    windows: [{ label: "5 min", millis: 5 * MINUTE, step: 2 * SECOND }, REPLAY_QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
-    opens: REPLAY_QUARTER,
+    windows: [{ label: "5 min", millis: 5 * MINUTE, step: 2 * SECOND }, QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
+    opens: QUARTER,
     host: [],
     slots: REPLAY_FIGURES,
     ranked: {
@@ -174,7 +177,7 @@ export const PANELS: Record<Expandable, Panel> = {
   },
   network: {
     title: "Host network over time",
-    windows: [HOST_QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
+    windows: [QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
     opens: HOUR_WINDOW,
     host: [
       { key: "net_in", label: "In", unit: "MB a second", scale: PER_MIB, tone: "sky" },
@@ -187,7 +190,7 @@ export const PANELS: Record<Expandable, Panel> = {
   },
   machine: {
     title: "Machine over time",
-    windows: [HOST_QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
+    windows: [QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
     opens: SIX_HOURS,
     host: [
       { key: "cpu", label: "CPU busy", unit: "% of all cores", scale: 100, tone: "sky" },
@@ -201,7 +204,7 @@ export const PANELS: Record<Expandable, Panel> = {
   },
   transactions: {
     title: "Transactions over time",
-    windows: [HOST_QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
+    windows: [QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
     opens: HOUR_WINDOW,
     host: [
       { key: "tps", label: "Transactions", unit: "a second", scale: 1, tone: "sky" },
@@ -220,6 +223,7 @@ export const PANELS: Record<Expandable, Panel> = {
     },
     here: "busiest here: ",
     note: "Fees and tips: the average alone, tips before Jito's cut.",
+    closeNote: "Tips: before Jito's cut.",
   },
 };
 
@@ -230,6 +234,7 @@ const UNTIPPED: Panel = {
   slots: untipped(tipped.slots),
   ranked: tipped.ranked && { ...tipped.ranked, figures: untipped(tipped.ranked.figures) },
   note: "Fees: the average alone.",
+  closeNote: undefined,
 };
 
 /** The panel as this validator can fill it: one that does not know the tip accounts has no tips to chart. */
@@ -263,12 +268,12 @@ export function shareText(part: number, whole: number): string {
 /** How much of the chart's width parts one label from the next. */
 const LABEL_APART = 0.15;
 
-/** Which of our `steps` are labelled of a chart of `count`, so that no label covers another. */
-export function labelledSteps(steps: readonly number[], count: number): number[] {
+/** Which of `shares`, each from 0 to 1 across the chart, are labelled, so that no label covers another. */
+export function labelledShares(shares: readonly number[]): number[] {
   const labelled: number[] = [];
-  for (const step of steps) {
+  for (const share of shares) {
     const last = labelled.at(-1);
-    if (last === undefined || step - last >= count * LABEL_APART) labelled.push(step);
+    if (last === undefined || share - last >= LABEL_APART) labelled.push(share);
   }
   return labelled;
 }
@@ -280,12 +285,35 @@ export function valueText({ sol }: Figure, value: number): string {
     : amount(value);
 }
 
-/** One chart: each step's mean and its highest reading, in the unit shown. */
+/** Slots drawn one by one, some either side of what was asked for among them. */
+export interface SlotRun {
+  first: number;
+  state: EachSlot["state"];
+  /** When each begins, and the last ends. */
+  starts: number[];
+}
+
+/** Null where the answer holds no slots one by one. */
+export function runOf({ each }: SlotChart): SlotRun | null {
+  const starts = each ? slotStarts(each.at) : null;
+  return each && starts ? { first: each.first, state: each.state, starts } : null;
+}
+
+/** The first and last slot of `run` begun in `view`, or null for none. */
+export function slotsWithin({ first, starts }: SlotRun, { from, to }: Span): [number, number] | null {
+  const begun = starts.slice(0, -1).flatMap((start, index) => (start >= from && start < to ? [index] : []));
+  return begun.length === 0 ? null : [first + begun[0], first + begun[begun.length - 1]];
+}
+
+/** One chart: each step's mean and its highest reading, in the unit shown, or each slot's own figure
+ *  as both. */
 export interface Track {
-  from: number;
-  step: number;
+  /** When each step or slot begins, and the last ends. */
+  edges: readonly number[];
   mean: (number | null)[];
   high: (number | null)[];
+  /** The newest reading of the window. */
+  latest: number | null;
   /** The slot of each step's highest, for a block's figure. */
   highSlot: (number | null)[] | null;
   average: number;
@@ -293,22 +321,56 @@ export interface Track {
   peak: { value: number; time: number; slot: number | null };
 }
 
+/** The last value that is one. */
+export const latestOf = (values: readonly (number | null)[]): number | null =>
+  values.reduce<number | null>((held, value) => value ?? held, null);
+
+const evenEdges = (from: number, step: number, count: number): number[] =>
+  Array.from({ length: count + 1 }, (_, index) => from + index * step);
+
 const scaled = (values: readonly (number | null)[], scale: number): (number | null)[] =>
   values.map((value) => (value === null ? null : value * scale));
 
-/** Null where the window holds no reading of the figure. */
-export function slotTrack(chart: SlotChart, figure: Figure): Track | null {
-  const held = chart.series.find((entry) => entry.key === figure.key);
+/** Null where the window holds no reading of the figure. By the slot where there is a `run`. */
+export function slotTrack(chart: SlotChart, figure: Figure, run: SlotRun | null = null): Track | null {
+  const index = chart.series.findIndex((entry) => entry.key === figure.key);
+  const held = chart.series[index];
   if (!held || held.average === null || held.peak === null) return null;
+  const average = held.average * figure.scale;
+  const peak = { value: held.peak.value * figure.scale, time: held.peak.at, slot: held.peak.slot };
+  const each = run && chart.each?.values[index];
+  if (run && each) {
+    const values = scaled(each, figure.scale);
+    const inWindow = values.map((value, at) => (run.starts[at] >= chart.from && run.starts[at] < chart.to ? value : null));
+    // A step's share of slots skipped is no more than what one slot of it reads.
+    const above = inWindow.findIndex((value) => value !== null && value > peak.value);
+    return {
+      edges: run.starts,
+      mean: values,
+      high: values,
+      latest: latestOf(inWindow),
+      highSlot: null,
+      average,
+      peak: above < 0 ? peak : { value: inWindow[above] ?? 0, time: run.starts[above], slot: run.first + above },
+    };
+  }
+  const mean = scaled(held.mean, figure.scale);
   return {
-    from: chart.from,
-    step: chart.step_ms,
-    mean: scaled(held.mean, figure.scale),
+    edges: evenEdges(chart.from, chart.step_ms, mean.length),
+    mean,
     high: scaled(held.max, figure.scale),
+    latest: latestOf(mean),
     highSlot: held.max_slot,
-    average: held.average * figure.scale,
-    peak: { value: held.peak.value * figure.scale, time: held.peak.at, slot: held.peak.slot },
+    average,
+    peak,
   };
+}
+
+/** The readings drift past the second, so one second in a few hundred has none of its own. */
+function bridged(values: (number | null)[]): (number | null)[] {
+  return values.map((value, index) =>
+    value === null && (values[index + 1] ?? null) !== null ? (values[index - 1] ?? null) : value,
+  );
 }
 
 /** Null where the window holds no reading of the figure. */
@@ -326,11 +388,14 @@ export function hostTrack(range: HostRange, figure: Figure): Track | null {
       peak = { value, time: range.from + (index + 0.5) * range.step_ms, slot: null };
     }
   });
+  // A count is not carried over: it would show drops twice.
+  const isBridged = range.step_ms === SECOND && figure.key !== "udp_drops";
+  const drawn = (values: (number | null)[]): (number | null)[] => (isBridged ? bridged(values) : values);
   return {
-    from: range.from,
-    step: range.step_ms,
-    mean,
-    high,
+    edges: evenEdges(range.from, range.step_ms, mean.length),
+    mean: drawn(mean),
+    high: drawn(high),
+    latest: latestOf(mean),
     highSlot: null,
     average: real.reduce((sum, value) => sum + value, 0) / real.length,
     peak,
@@ -379,6 +444,15 @@ export function reachOfLine({ mean }: Track): { top: number; cut: number | null 
 /** The axis of bars, none of them cut. */
 export function reachOfBars({ peak }: Track): { top: number; cut: number | null } {
   return { top: ceiling(peak.value), cut: null };
+}
+
+/** Where an arrow key puts the moment read: the middle of the step or slot `by` on from the one
+ *  holding `time`, or as far past those drawn. */
+export function steppedTo(edges: readonly number[], time: number, by: number): number {
+  const last = edges.length - 2;
+  const index = indexAt(edges, time);
+  if (index === null || index + by < 0 || index + by > last) return time + by * (edges[last + 1] - edges[last]);
+  return (edges[index + by] + edges[index + by + 1]) / 2;
 }
 
 /** The step holding `time`, or null where the steps do not cover it. */

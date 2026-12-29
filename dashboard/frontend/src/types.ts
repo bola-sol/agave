@@ -1547,6 +1547,23 @@ export interface SlotChart {
   top: TopBlock[];
   /** Null unless `skipped` is among the series, which is then in parts per million. */
   skips: SkipReport | null;
+  /** The lowest and highest slot begun in the window; absent from an older validator's answer. */
+  window?: [number, number] | null;
+  /** Null where the window holds more slots than asked for one by one. */
+  each?: EachSlot | null;
+}
+
+export type SlotState = "block" | "catching_up" | "skipped" | "arriving";
+
+/** Slots in a row, the window's with some either side, an entry each. */
+export interface EachSlot {
+  first: number;
+  /** When each began to arrive, or null for a skipped one. */
+  at: (number | null)[];
+  /** Null where the slot is not held. */
+  state: (SlotState | null)[];
+  /** A row per series, in the order asked. */
+  values: (number | null)[][];
 }
 
 /** Who skipped a window's slots. */

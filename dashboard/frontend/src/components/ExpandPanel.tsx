@@ -8,18 +8,19 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
-  type PointerEvent,
   type ReactElement,
 } from "react";
-import { bars, paths } from "../chart";
+import { bars, blocks, paths } from "../chart";
 import {
-  labelledSteps,
+  labelledShares,
+  latestOf,
   panelOf,
   reach,
   reachOfBars,
   reachOfLine,
   shareText,
   skippedText,
+  slotsWithin,
   stepAt,
   valueText,
   type Aim,
@@ -27,13 +28,17 @@ import {
   type Expandable,
   type Figure,
   type Panel,
+  type SlotRun,
   type Track,
 } from "../expand";
 import { clockTime, count, whenText } from "../format";
 import { openAddress, plainClick, slotAddress } from "../route";
-import type { SkippedTurn, SkipReport, TopBlock } from "../types";
-import { useExpanded, type Drawn } from "../useExpand";
+import { HAS_CLOCK } from "../slotHistory";
+import type { SkippedTurn, SkipReport, SlotState, TopBlock } from "../types";
+import { leastSpan, useClose, useExpanded, type Drawn } from "../useExpand";
 import { useRequests, useRewind, useStoreInstance, useStoreValue } from "../useStore";
+import { useFrame, useZoom, type OnPick, type Pick, type Zoom } from "../useZoom";
+import { covers, indexAt, lengthOf, lengthText, placeOf, type Axis, type Frame, type Span } from "../chartZoom";
 import { MomentSlider } from "./MomentSlider";
 import { WriterName } from "./WriterName";
 
@@ -72,15 +77,6 @@ function Binoculars(): ReactElement {
   );
 }
 
-/** The moment pointed at, whether a click holds it, and the block it was picked by. */
-interface Pick {
-  time: number;
-  held: boolean;
-  slot?: number;
-}
-
-type OnPick = (next: Pick | null | ((was: Pick | null) => Pick | null)) => void;
-
 /** A popup over the page; the page behind it takes no pointer or key until it closes. */
 export const ExpandPanel = memo(function ExpandPanel({
   panel: name,
@@ -93,14 +89,23 @@ export const ExpandPanel = memo(function ExpandPanel({
   const panel = panelOf(name, hasTips);
   const { title, windows, opens, host, slots, ranked } = panel;
   const [chosen, setChosen] = useState<ChartWindow>(opens);
-  const { drawn, moving } = useExpanded(panel, chosen);
+  /** The stretch zoomed to, or null for the whole window. */
+  const [view, setView] = useState<Span | null>(null);
+  const [charts, setCharts] = useState<HTMLDivElement | null>(null);
+  const width = useCallback(() => charts?.querySelector(".expand-plot > svg")?.getBoundingClientRect().width ?? 0, [charts]);
+  const { drawn: whole, moving } = useExpanded(panel, chosen, view !== null);
+  const close = useClose(panel, view, width);
+  // What the window was drawn with is stretched until the closer reading comes.
+  const drawn = view !== null && close !== null && covers(spanOf(close), view) ? close : whole;
   const [pick, setPick] = useState<Pick | null>(null);
   const [aimed, setAimed] = useState<Aim | null>(null);
-  const clock = useRequests().getClockOffset() ?? 0;
+  const live = useRequests();
+  const clock = live.getClockOffset() ?? 0;
   const node = useRef<HTMLDialogElement>(null);
+  const escapedAt = useRef(-Infinity);
   const pressedOutside = useRef(false);
   const rewind = useRewind();
-  useLeaders(drawn);
+  useLeaders(whole);
 
   useLayoutEffect(() => {
     const dialog = node.current;
@@ -123,19 +128,67 @@ export const ExpandPanel = memo(function ExpandPanel({
 
   // Listed while live too, for the slider and for whether the page can go back to a moment. A page
   // opened at this address has no connection to ask on before the first answer.
-  const answered = drawn !== null;
+  const answered = whole !== null;
   useEffect(() => {
     void rewind.archive.refresh();
     const timer = setInterval(() => void rewind.archive.refresh(), SPAN_EVERY_MS);
     return () => clearInterval(timer);
   }, [rewind, answered]);
 
-  const choose = (next: ChartWindow): void => {
-    setChosen(next);
+  const reset = (): void => {
+    setView(null);
     setPick(null);
   };
+  const choose = (next: ChartWindow): void => {
+    setChosen(next);
+    reset();
+  };
   const answer = drawn !== null && typeof drawn.slots === "object" ? drawn.slots : null;
-  const shown = pick && drawn && pick.time >= drawn.from && pick.time < drawn.to ? pick : null;
+  const seen: Span | null = view ?? whole;
+  const run = drawn?.run ?? null;
+  const own = pick && { ...pick, time: timeOfPick(run, pick) };
+  const shown = own && seen && own.time >= seen.from && own.time < seen.to ? own : null;
+  const frame = useFrame(drawn?.axis ?? null, seen);
+  const least = leastSpan(live);
+  const zoom = useZoom(
+    node,
+    charts,
+    drawn && whole && seen
+      ? {
+          axis: drawn.axis,
+          view: seen,
+          // The newest step of a long window reaches ahead of now.
+          bounds: { from: whole.from, to: Math.min(whole.to, whole.until) },
+          least,
+          pick: shown,
+        }
+      : null,
+    setView,
+    setPick,
+  );
+  const inView = run && seen ? slotsWithin(run, seen) : view !== null && drawn === close ? windowOf(close, view) : null;
+  /** One step back: the slider goes first, then a held moment, then the zoom. */
+  const back = (): void => {
+    if (aimed !== null) setAimed(null);
+    else if (shown?.held) setPick(null);
+    else if (view !== null) setView(null);
+    else onClose();
+  };
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") {
+      // Not left to `cancel`, which the browser skips on a second press.
+      event.preventDefault();
+      escapedAt.current = event.timeStamp;
+      back();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === "+" || event.key === "=") zoom.onKeyZoom(true);
+    else if (event.key === "-") zoom.onKeyZoom(false);
+    else if (event.key === "0") setView(null);
+    else return;
+    event.preventDefault();
+  };
 
   return (
     <dialog
@@ -143,12 +196,11 @@ export const ExpandPanel = memo(function ExpandPanel({
       ref={node}
       aria-label={title}
       tabIndex={-1}
+      onKeyDown={onKeyDown}
       onCancel={(event) => {
-        // Escape lets the slider go first, then a held moment.
+        // A phone's own way back, or a key press already taken.
         event.preventDefault();
-        if (aimed !== null) setAimed(null);
-        else if (shown?.held) setPick(null);
-        else onClose();
+        if (event.timeStamp - escapedAt.current > SAME_PRESS_MS) back();
       }}
       onPointerDown={(event) => {
         pressedOutside.current = event.target === node.current;
@@ -161,13 +213,30 @@ export const ExpandPanel = memo(function ExpandPanel({
       <div className="expand-body">
         <div className="expand-head">
           <MomentSlider
-            covered={drawn ? drawn.to - drawn.from : chosen.millis}
-            step={drawn?.step ?? chosen.step}
+            covered={whole ? lengthOf(whole) : chosen.millis}
+            view={view}
+            step={whole?.step ?? chosen.step}
             aimed={aimed}
             onAim={setAimed}
-            onMoved={() => setPick(null)}
+            onMoved={reset}
           />
           <h2 className="card-title">{title}</h2>
+          <div className="expand-zoom">
+            {view !== null && (
+              <>
+                <span>
+                  <b className={inView ? "is-counted" : undefined}>
+                    {lengthText(lengthOf(view))}
+                    {inView && " · "}
+                  </b>
+                  {inView && <i>{count(inView[1] - inView[0] + 1)} slots</i>}
+                </span>
+                <button type="button" onClick={() => setView(null)}>
+                  Reset
+                </button>
+              </>
+            )}
+          </div>
           <div className="toggle-group" role="group" aria-label="Window">
             {windows.map((entry) => (
               <button key={entry.label} type="button" aria-pressed={entry === chosen} onClick={() => choose(entry)}>
@@ -184,18 +253,29 @@ export const ExpandPanel = memo(function ExpandPanel({
             </p>
           )}
         </div>
-        {drawn === null ? (
+        {drawn === null || seen === null || frame === null ? (
           <p className="expand-waiting" role="status">
             Reading the history…
           </p>
         ) : (
           <>
             {aimed === null ? (
-              <Moment panel={panel} pick={shown} drawn={drawn} onRelease={() => setPick(null)} onClose={onClose} />
+              <Moment
+                panel={panel}
+                pick={shown}
+                drawn={drawn}
+                onRelease={() => setPick(null)}
+                onClose={onClose}
+                onZoom={lengthOf(seen) > least * 1.5 ? zoom.zoomTo : null}
+              />
             ) : (
               <p className="expand-moment" />
             )}
-            <div className={`expand-tracks${moving ? " is-moving" : ""}`} aria-busy={moving}>
+            <div
+              className={`expand-tracks${moving ? " is-moving" : ""}${view === null ? "" : " is-zoomed"}`}
+              aria-busy={moving}
+              ref={setCharts}
+            >
               {[...host, ...slots].map((figure, index) => {
                 const track = drawn.tracks[index];
                 return track ? (
@@ -203,21 +283,35 @@ export const ExpandPanel = memo(function ExpandPanel({
                     key={figure.key}
                     figure={figure}
                     track={track}
-                    from={drawn.from}
-                    to={drawn.to}
+                    axis={drawn.axis}
+                    run={run}
+                    frame={frame}
+                    view={seen}
                     pick={shown?.time ?? null}
                     onPick={setPick}
+                    onStep={zoom.onStep}
                     first={index === 0}
-                    ours={figure.key === "skipped" ? answer?.skips?.own.steps : undefined}
+                    ours={figure.key === "skipped" ? answer?.skips?.own : undefined}
                   />
                 ) : (
-                  <EmptyRow key={figure.key} figure={figure} answer={index < host.length ? drawn.host : drawn.slots} />
+                  <EmptyRow
+                    key={figure.key}
+                    figure={figure}
+                    answer={index < host.length ? drawn.host : drawn.slots}
+                    zoomed={view !== null}
+                  />
                 );
               })}
               <div className="expand-x" aria-hidden="true">
-                <span>{whenText(drawn.from)}</span>
-                <span>{whenText((drawn.from + drawn.to) / 2)}</span>
-                <span>{whenText(drawn.to)}</span>
+                <span>{whenText(seen.from)}</span>
+                {inView ? (
+                  <span className="expand-x-slots">
+                    slots {count(inView[0])} to {count(inView[1])}
+                  </span>
+                ) : (
+                  <span>{whenText((seen.from + seen.to) / 2)}</span>
+                )}
+                <span>{whenText(seen.to)}</span>
               </div>
             </div>
             {panel.skips && answer?.skips && <Skips skips={answer.skips} partHeld={isPartHeld(answer, drawn)} onPick={setPick} />}
@@ -231,8 +325,8 @@ export const ExpandPanel = memo(function ExpandPanel({
               />
             )}
             <p className="expand-note">
-              Line: average. Shade: highest.
-              {panel.note && ` ${panel.note}`}
+              {run ? "A bar a slot, each turn banded. Red: skipped." : "Line: average. Shade: highest."}
+              {run ? panel.closeNote && ` ${panel.closeNote}` : panel.note && ` ${panel.note}`}
               {beginsText("Per-second readings", drawn.host, drawn)}
               {beginsText("Blocks held", drawn.slots, drawn)}
             </p>
@@ -242,6 +336,26 @@ export const ExpandPanel = memo(function ExpandPanel({
     </dialog>
   );
 });
+
+/** A `cancel` this soon after Escape is of the same press. */
+const SAME_PRESS_MS = 50;
+
+/** When the slot picked begins, where it is drawn by itself: a skipped one was picked by the time of
+ *  the block after it. */
+function timeOfPick(run: SlotRun | null, { time, slot }: Pick): number {
+  return (slot !== undefined && run?.starts.slice(0, -1)[slot - run.first]) || time;
+}
+
+/** The lowest and highest slot an answer names, once it is for `view` and not the one before. */
+function windowOf(drawn: Drawn | null, view: Span): [number, number] | null {
+  if (drawn === null || typeof drawn.slots === "string") return null;
+  return drawn.from === Math.round(view.from) && drawn.to === Math.round(view.to) ? (drawn.slots.window ?? null) : null;
+}
+
+/** What an answer holds, past what was asked for where it comes slot by slot. */
+function spanOf({ from, to, run }: Drawn): Span {
+  return run ? { from: Math.min(from, run.starts[0]), to: Math.max(to, run.starts[run.starts.length - 1]) } : { from, to };
+}
 
 /** Asks for the names of leaders outside the peer table, and for the schedules of the past
  *  epochs the window reaches into, and draws again once either lands. */
@@ -271,12 +385,32 @@ function beginsText(what: string, answer: Drawn["host"], drawn: Drawn): string {
   return isPartHeld(answer, drawn) ? ` ${what} begin at ${whenText(answer.held_from)}.` : "";
 }
 
-const latestOf = (values: readonly (number | null)[]): number | null =>
-  values.reduce<number | null>((held, value) => value ?? held, null);
+const TURN = 4;
 
-/** The slot a moment stands for: the one it was picked by, the one its step is known by, or the
- *  one begun by then. `known` where it is the second. */
-function slotOf(here: Panel["here"], drawn: Drawn, pick: Pick): { slot: number | null; known: boolean } {
+/** What a slot drawn by itself did, where that is not simply a block. */
+function stateText(state: SlotState | null): string {
+  switch (state) {
+    case "block":
+      return "";
+    case "skipped":
+      return ", skipped";
+    case "arriving":
+      return ", still arriving";
+    case "catching_up":
+      return ", replayed while catching up";
+    case null:
+      return ", not held";
+  }
+}
+
+/** The slot a moment stands for: the one it was picked by, the one drawn there by itself, the one
+ *  its step is known by, or the one begun by then. `known` where it is the third. */
+function slotOf(here: Panel["here"], drawn: Drawn, pick: Pick): { slot: number | null; known: boolean; did?: string } {
+  const at = drawn.run && indexAt(drawn.run.starts, pick.time);
+  if (drawn.run && at !== null) {
+    const slot = drawn.run.first + at;
+    return { slot, known: false, did: `, ${(slot % TURN) + 1} of ${TURN}${stateText(drawn.run.state[at])}` };
+  }
   const picked = pick.slot ?? null;
   if (typeof drawn.slots === "string") return { slot: picked, known: false };
   const { from, step_ms, first_slot, series } = drawn.slots;
@@ -294,20 +428,23 @@ function Moment({
   drawn,
   onRelease,
   onClose,
+  onZoom,
 }: {
   panel: Panel;
   pick: Pick | null;
   drawn: Drawn;
   onRelease: () => void;
   onClose: () => void;
+  /** Null once zoomed as close as it goes. */
+  onZoom: Zoom["zoomTo"] | null;
 }): ReactElement {
   const rewind = useRewind();
   const live = useRequests();
   const store = useStoreInstance();
   if (pick === null) {
-    return <p className="expand-moment is-hint">Point at a chart to read every one at that moment; click to hold it.</p>;
+    return <p className="expand-moment is-hint">Point at a chart to read every one at that moment; click to hold it, scroll or pinch to zoom.</p>;
   }
-  const { slot, known } = slotOf(panel.here, drawn, pick);
+  const { slot, known, did } = slotOf(panel.here, drawn, pick);
   const leader = slot === null ? null : store.leaderOf(slot, false);
   const at = pick.time + (live.getClockOffset() ?? 0);
   const earliest = rewind.earliest();
@@ -317,6 +454,7 @@ function Moment({
       {slot !== null && (
         <span className="expand-moment-slot">
           {known && panel.here}slot {count(slot)}
+          {did}
         </span>
       )}
       {leader?.key && (
@@ -350,6 +488,18 @@ function Moment({
               In Schedule
             </a>
           )}
+          {slot !== null && onZoom && (
+            <button
+              type="button"
+              onClick={() => {
+                // A step's slot comes without its time.
+                if (known && pick.slot === undefined) void clockOf(live, slot).then((time) => onZoom(time ?? pick.time, slot));
+                else onZoom(pick.time, pick.slot);
+              }}
+            >
+              Zoom to slot
+            </button>
+          )}
           <button type="button" onClick={onRelease}>
             Release
           </button>
@@ -359,7 +509,35 @@ function Moment({
   );
 }
 
-function EmptyRow({ figure, answer }: { figure: Figure; answer: Drawn["host"] }): ReactElement {
+/** When `slot` began to arrive, or the next with a clock where it was skipped; null where none has. */
+async function clockOf(live: ReturnType<typeof useRequests>, slot: number): Promise<number | null> {
+  try {
+    const { rows } = await live.request("slot.range", { first_slot: slot, count: 4 * TURN });
+    return rows.find((row) => row !== null && (row[1] & HAS_CLOCK) !== 0)?.[8] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function EmptyRow({
+  figure,
+  answer,
+  zoomed,
+}: {
+  figure: Figure;
+  answer: Drawn["host"];
+  /** Then it keeps a chart's place, to zoom out over and so the others stay put. */
+  zoomed: boolean;
+}): ReactElement {
+  const why = (
+    <p className="expand-empty">
+      {answer === "failed"
+        ? "The validator did not answer."
+        : answer === "unsupported"
+          ? "This validator keeps no history of it."
+          : "No readings in this window."}
+    </p>
+  );
   return (
     <div className={`expand-track is-${figure.tone}`}>
       <div className="expand-figures">
@@ -367,14 +545,21 @@ function EmptyRow({ figure, answer }: { figure: Figure; answer: Drawn["host"] })
           <i className="expand-swatch" aria-hidden="true" />
           {figure.label} <i>{figure.unit}</i>
         </span>
+        {zoomed && (
+          <>
+            <span className="expand-value">—</span>
+            <span className="expand-sub">&nbsp;</span>
+          </>
+        )}
       </div>
-      <p className="expand-empty">
-        {answer === "failed"
-          ? "The validator did not answer."
-          : answer === "unsupported"
-            ? "This validator keeps no history of it."
-            : "No readings in this window."}
-      </p>
+      {zoomed ? (
+        <div className="expand-plot">
+          <svg aria-hidden="true" />
+          {why}
+        </div>
+      ) : (
+        why
+      )}
     </div>
   );
 }
@@ -382,71 +567,98 @@ function EmptyRow({ figure, answer }: { figure: Figure; answer: Drawn["host"] })
 const WIDTH = 1000;
 const HEIGHT = 80;
 
-/** Where the step's middle is along the chart, from 0 to 1. */
-const stepCentre = (step: number, track: Track): number => (step + 0.5) / track.mean.length;
+/** How tall a skipped slot's mark stands, of `HEIGHT`. */
+const MARK = 5;
+
+/** Every other turn of a run, and its skipped slots, across the whole axis. */
+function runPaths({ first, state }: SlotRun): { turns: string; skipped: string } {
+  const cell = WIDTH / state.length;
+  const box = (from: number, slots: number, height: number): string =>
+    `M${(from * cell).toFixed(2)},${HEIGHT}v${-height}h${(slots * cell).toFixed(2)}v${height}Z`;
+  let turns = "";
+  for (let slot = first - (first % (2 * TURN)); slot < first + state.length; slot += 2 * TURN) turns += box(slot - first, TURN, HEIGHT);
+  const skipped = state.map((did, index) => (did === "skipped" ? box(index, 1, MARK) : "")).join("");
+  return { turns, skipped };
+}
 
 const TrackRow = memo(function TrackRow({
   figure,
   track,
-  from,
-  to,
+  axis,
+  run,
+  frame,
+  view,
   pick,
   onPick,
+  onStep,
   first,
   ours,
 }: {
   figure: Figure;
   track: Track;
-  from: number;
-  to: number;
+  /** What the chart is drawn along, of which `frame` shows the part in `view`. */
+  axis: Axis;
+  run: SlotRun | null;
+  frame: Frame;
+  view: Span;
   pick: number | null;
   onPick: OnPick;
+  onStep: Zoom["onStep"];
   first: boolean;
-  /** The steps holding a skip of ours. */
-  ours?: readonly number[];
+  /** Our skips, marked. */
+  ours?: SkipReport["own"];
 }): ReactElement {
-  const index = pick === null ? null : stepAt(track.from, track.step, track.mean.length, pick);
+  const { edges, latest } = track;
+  const index = pick === null ? null : indexAt(edges, pick);
   const mean = index === null ? null : track.mean[index];
   const high = index === null ? null : track.high[index];
-  const latest = latestOf(track.mean);
+  const isSlots = run !== null && edges === run.starts;
   const drawn = useMemo(() => {
+    if (isSlots) {
+      const { top, cut } = reachOfBars(track);
+      return { top, cut, line: null, area: null, bars: null, blocks: blocks(track.mean, top, WIDTH, HEIGHT) };
+    }
+    const last = track.mean.length - 1;
+    const middle = (step: number): number => (edges[step] + edges[step + 1]) / 2;
     if (figure.bars) {
       const { top, cut } = reachOfBars(track);
-      return { top, cut, line: null, area: null, bars: bars(track.mean, top, WIDTH, HEIGHT) };
+      return { top, cut, line: null, area: null, bars: bars(track.mean, top, WIDTH, HEIGHT), blocks: null };
     }
     const { top, cut } = figure.sol ? reachOfLine(track) : reach(track);
     const clipped = (values: readonly (number | null)[]): (number | null)[] =>
       values.map((value) => (value === null ? null : Math.min(value, top)));
+    // Each reading over its step's middle, but the first and last out to the chart's edges.
+    const placed = (step: number): number => placeOf(axis, step === 0 ? edges[0] : step === last ? edges[last + 1] : middle(step));
     return {
       top,
       cut,
-      line: paths(clipped(track.mean), top, WIDTH, HEIGHT).line,
-      area: figure.sol ? null : paths(clipped(track.high), top, WIDTH, HEIGHT).area,
+      line: paths(clipped(track.mean), top, WIDTH, HEIGHT, placed).line,
+      area: figure.sol ? null : paths(clipped(track.high), top, WIDTH, HEIGHT, placed).area,
       bars: null,
+      blocks: null,
     };
-  }, [figure, track]);
+  }, [figure, track, axis, edges, isSlots]);
+  const behind = useMemo(() => (run ? runPaths(run) : null), [run]);
 
-  const timeAt = useCallback(
-    (event: PointerEvent<HTMLDivElement>): number | null => {
-      const box = event.currentTarget.querySelector("svg")?.getBoundingClientRect();
-      if (!box || box.width === 0) return null;
-      const share = Math.min(0.9999, Math.max(0, (event.clientX - box.left) / box.width));
-      return from + share * (to - from);
-    },
-    [from, to],
-  );
-  const step = (by: number): void =>
-    onPick((was) => {
-      const time = (was?.time ?? to - track.step / 2) + (was ? by * track.step : 0);
-      return { time: Math.min(to - 1, Math.max(from, time)), held: true };
-    });
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     const steps: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1, PageDown: 10, PageUp: -10 };
     if (!(event.key in steps)) return;
     event.preventDefault();
-    step(steps[event.key]);
+    onStep(edges, steps[event.key]);
   };
-  const x = pick === null ? null : ((pick - from) / (to - from)) * WIDTH;
+  /** The slot picked, where each is drawn by itself; every chart's line stands on its middle. */
+  const picked = run && pick !== null ? indexAt(run.starts, pick) : null;
+  const x = pick === null ? null : frame.shareOf(run && picked !== null ? (run.starts[picked] + run.starts[picked + 1]) / 2 : pick) * WIDTH;
+  const marks = useMemo(() => {
+    if (!ours) return [];
+    const times = isSlots
+      ? ours.listed.map(({ slot }) => slot - run.first).filter((slot) => slot >= 0 && slot < edges.length - 1)
+      : ours.steps;
+    return times
+      .map((step) => frame.shareOf((edges[step] + edges[step + 1]) / 2))
+      .filter((share) => share >= 0 && share <= 1)
+      .sort((a, b) => a - b);
+  }, [ours, isSlots, run, edges, frame]);
   const say = (value: number | null): string => (value === null ? "—" : valueText(figure, value));
 
   return (
@@ -458,7 +670,7 @@ const TrackRow = memo(function TrackRow({
         </span>
         <span className="expand-value">
           {say(pick === null ? latest : mean)}
-          <i>{pick === null ? "latest" : high === null ? "" : `to ${say(high)}`}</i>
+          <i>{pick === null ? "latest" : high === null || say(high) === say(mean) ? "" : `to ${say(high)}`}</i>
         </span>
         <span className="expand-sub">
           mean {say(track.average)} ·{" "}
@@ -472,42 +684,45 @@ const TrackRow = memo(function TrackRow({
         tabIndex={0}
         role="slider"
         aria-label={`${figure.label} ${figure.unit}`}
-        aria-valuemin={from}
-        aria-valuemax={to}
-        aria-valuenow={Math.round(pick ?? to)}
+        aria-keyshortcuts="Plus - 0"
+        aria-valuemin={Math.round(view.from)}
+        aria-valuemax={Math.round(view.to)}
+        aria-valuenow={Math.round(pick ?? view.to)}
         aria-valuetext={pick === null ? `latest ${say(latest)}` : `${whenText(pick)}, ${say(mean)}`}
         onKeyDown={onKeyDown}
-        onPointerMove={(event) => {
-          const time = timeAt(event);
-          if (time !== null && event.pointerType === "mouse") onPick((was) => (was?.held ? was : { time, held: false }));
-        }}
-        onPointerLeave={() => onPick((was) => (was?.held ? was : null))}
-        onPointerUp={(event) => {
-          const time = timeAt(event);
-          if (time !== null) onPick({ time, held: true });
-        }}
       >
         <span className="expand-tick is-top">{say(drawn.top)}</span>
         <span className="expand-tick is-base">0</span>
-        {ours && ours.length > 0 && (
+        {marks.length > 0 && (
           <span className="expand-ours" aria-hidden="true">
-            {labelledSteps(ours, track.mean.length).map((step) => (
-              <i key={step} style={{ left: `clamp(16px, ${(stepCentre(step, track) * 100).toFixed(2)}%, calc(100% - 16px))` }}>
+            {labelledShares(marks).map((share) => (
+              <i key={share} style={{ left: `clamp(16px, ${(share * 100).toFixed(2)}%, calc(100% - 16px))` }}>
                 yours
               </i>
             ))}
           </span>
         )}
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">
+          {/* Clips what is stretched past the chart; the lines over it are not. */}
+          <svg width={WIDTH} height={HEIGHT}>
+            <g transform={frame.transform(WIDTH)}>
+              {behind && <path className="expand-turns" d={behind.turns} />}
+              {run && picked !== null && <TurnBox run={run} at={picked} />}
+              {drawn.area !== null && <path className="chart-area" d={drawn.area} />}
+              {drawn.line !== null && <path className="chart-line" d={drawn.line} />}
+              {drawn.bars !== null && <path className="expand-bars" d={drawn.bars} />}
+              {drawn.blocks !== null && <path className="expand-blocks" d={drawn.blocks} />}
+              {isSlots && picked !== null && (
+                <path className="expand-block" d={blocks(track.mean.map((value, at) => (at === picked ? value : null)), drawn.top, WIDTH, HEIGHT)} />
+              )}
+              {isSlots && behind && <path className="expand-gone" d={behind.skipped} />}
+            </g>
+          </svg>
           <line className="chart-grid" x1={0} x2={WIDTH} y1={0.5} y2={0.5} />
           <line className="chart-base" x1={0} x2={WIDTH} y1={HEIGHT - 0.5} y2={HEIGHT - 0.5} />
-          {drawn.area !== null && <path className="chart-area" d={drawn.area} />}
-          {drawn.line !== null && <path className="chart-line" d={drawn.line} />}
-          {drawn.bars !== null && <path className="expand-bars" d={drawn.bars} />}
-          {ours?.map((step) => {
-            const at = stepCentre(step, track) * WIDTH;
-            return <line key={step} className="expand-own" x1={at} x2={at} y1={0} y2={HEIGHT} />;
-          })}
+          {marks.map((share) => (
+            <line key={share} className="expand-own" x1={share * WIDTH} x2={share * WIDTH} y1={0} y2={HEIGHT} />
+          ))}
           {x !== null && <line className="chart-cross" x1={x} x2={x} y1={0} y2={HEIGHT} />}
           {x !== null && !first && <line className="chart-cross expand-cross-gap" x1={x} x2={x} y1={-14} y2={0} />}
         </svg>
@@ -520,6 +735,13 @@ const TrackRow = memo(function TrackRow({
     </div>
   );
 });
+
+/** The turn of the slot picked, behind its bars. */
+function TurnBox({ run: { first, state }, at }: { run: SlotRun; at: number }): ReactElement {
+  const cell = WIDTH / state.length;
+  const start = at - ((first + at) % TURN);
+  return <rect className="expand-turn" x={start * cell} width={TURN * cell} y={0} height={HEIGHT} />;
+}
 
 /** The window's blocks the panel lists. `keys` is the order of each block's values. */
 function Ranked({
