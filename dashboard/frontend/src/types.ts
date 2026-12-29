@@ -21,6 +21,8 @@ export interface SlotEntry {
   /** Null until the reward certificate has been seen, and always under TowerBFT. */
   reward: Reward | null;
   left_out: number | null;
+  /** From the leader closing the block to its finalization here; absent but for a turn's first slot. */
+  finality_from_leader_micros?: number;
 }
 
 /** `no_certificate`: no rooted block eight slots on carried a certificate, so nobody was paid. */

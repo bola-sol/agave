@@ -2,7 +2,10 @@
 //! here. A block this node built never enters: replay does not run it, so it is never noted.
 
 use {
-    crate::slots::ShredArrival, serde::Serialize, solana_clock::Slot, std::collections::BTreeMap,
+    crate::{metrics_tap::CLOCK_SLACK_MILLIS, slots::ShredArrival},
+    serde::Serialize,
+    solana_clock::Slot,
+    std::collections::BTreeMap,
 };
 
 /// An hour of 200 ms slots.
@@ -24,9 +27,6 @@ const MINUTE_MILLIS: u64 = 60_000;
 
 /// A block replayed this far behind the cluster's tip was caught up on, not received live.
 const BEHIND_SLOTS: u64 = 32;
-
-/// Our first shred arriving this long after the leader's close means its clock is behind ours.
-const CLOCK_SLACK_MILLIS: u64 = 100;
 
 /// What is known of one block, filled in as each report arrives.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

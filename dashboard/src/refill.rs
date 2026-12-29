@@ -808,6 +808,7 @@ mod tests {
             replayed_millis: None,
             reward: None,
             left_out: None,
+            finality_from_leader_micros: None,
         }
     }
 
@@ -840,7 +841,10 @@ mod tests {
                 TOPIC_SLOT,
                 "update",
                 10,
-                &slot_entry(10, SlotLevel::Finalized, Some(500)),
+                &SlotEntry {
+                    finality_from_leader_micros: Some(152_300),
+                    ..slot_entry(10, SlotLevel::Finalized, Some(500))
+                },
             );
             publisher.publish_update(TOPIC_SLOT, "update", 11, &"not an entry");
             step();
@@ -848,7 +852,7 @@ mod tests {
         let ten = row(&refilled, 10);
         assert_eq!((ten.level, ten.fees), (SlotLevel::Finalized as u8, 500));
         assert_ne!(ten.flags & HAS_BLOCK, 0);
-        assert_eq!(ten.time_millis, 1_000_000);
+        assert_eq!((ten.time_millis, ten.finality_millis), (1_000_000, 152));
         assert_eq!(refilled.unread, 1);
     }
 

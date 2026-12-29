@@ -35,6 +35,7 @@ const MAX_LEADERS: usize = 5;
 /// What the share of slots skipped is counted in, which `Peak` needs whole.
 const PARTS: u64 = 1_000_000;
 
+const MICROS_PER_MILLI: u64 = 1_000;
 const NANOS_PER_MILLI: u64 = 1_000_000;
 
 const TURN_SLOTS: usize = NUM_CONSECUTIVE_LEADER_SLOTS.get();
@@ -64,6 +65,8 @@ pub enum SeriesKey {
     /// Nanoseconds from the last block to fill here to this one, shared with the slots skipped
     /// between.
     SlotTime,
+    /// Microseconds from the leader closing a block to its finalization here, for a turn's first slot.
+    FinalityFromLeader,
 }
 
 /// A block's figure, over the slots it stands for.
@@ -109,6 +112,11 @@ impl SeriesKey {
                 // At most `FULL_REACH`, which fits.
                 slots: slots as u32,
             }),
+            Self::FinalityFromLeader => {
+                (row.finality_millis != 0 && row.level != SlotLevel::Skipped as u8).then(|| {
+                    Reading::one(u64::from(row.finality_millis).saturating_mul(MICROS_PER_MILLI))
+                })
+            }
         }
     }
 }
@@ -1105,6 +1113,36 @@ mod tests {
         let series = &chart.series[0];
         assert_eq!(series.average, Some(1_300.0 * 1e6 / 6.0));
         assert_eq!(series.peak.map(|peak| peak.slot), Some(12));
+    }
+
+    #[test]
+    fn test_finality_is_a_blocks_own_and_not_one_the_cluster_skipped() {
+        let mut history = filled(&[(12, 200), (13, 400), (16, 600)]);
+        for slot in [12, 16] {
+            history.record_test_row(slot, |row| row.finality_millis = 150);
+        }
+        history.record_test_row(16, |row| row.level = SlotLevel::Skipped as u8);
+        // As the Slots popup asks for it.
+        let keys = [
+            SeriesKey::Skipped,
+            SeriesKey::Repaired,
+            SeriesKey::SlotTime,
+            SeriesKey::FinalityFromLeader,
+        ];
+        let mut asked = params(&keys, 20, AT.saturating_add(1000), 1);
+        asked.each = 240;
+        let chart = chart_of(history, &asked);
+        let series = &chart.series[3];
+        assert_eq!(series.max, [Some(150_000)]);
+        assert_eq!(series.average, Some(150_000.0));
+        let each = chart.each.unwrap();
+        let of =
+            |key: usize, slot: Slot| each.values[key][slot.saturating_sub(each.first) as usize];
+        assert_eq!(
+            [12, 13, 16].map(|slot| of(3, slot)),
+            [Some(150_000), None, None]
+        );
+        assert_eq!(of(2, 13), Some(200_000_000));
     }
 
     #[test]
