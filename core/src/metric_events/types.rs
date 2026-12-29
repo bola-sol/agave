@@ -407,7 +407,7 @@ metric_row! {
         tags [],
         strings [],
         bools [],
-        fields [total_size = "total_size"];
+        fields [total_footprint = "total_footprint"];
     ColumnFamily = ["blockstore_rocksdb_cfs"],
         tags [cf_name = "cf_name"],
         strings [],
@@ -496,6 +496,15 @@ mod tests {
             UNIX_EPOCH + Duration::from_nanos(unix_nanos(&point))
         );
         assert!(MetricOnce::from_point(&DataPoint::new("other"), 0).is_none());
+    }
+
+    #[test]
+    fn test_the_write_cache_point_keeps_its_footprint() {
+        // Named here by hand: samples come from the declared names and match whatever they say.
+        let mut point = DataPoint::new("accounts_cache_size");
+        point.add_field_i64("total_footprint", 700);
+        let event = MetricAccounts::from_point(&point, 7).unwrap();
+        assert_eq!(event.to_point().0.fields, point.fields);
     }
 
     fn round_trip<E: MetricEvent>(samples: Vec<DataPoint>) {
