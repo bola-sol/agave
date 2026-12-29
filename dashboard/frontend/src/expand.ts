@@ -57,9 +57,8 @@ interface Ranked {
 
 export interface Panel {
   title: string;
+  /** It opens on the first. */
   windows: readonly ChartWindow[];
-  /** The window it opens on. */
-  opens: ChartWindow;
   /** Read from the machine's history, drawn first. */
   host: readonly Figure[];
   /** Read from the blocks'. */
@@ -180,7 +179,6 @@ export const PANELS: Record<Expandable, Panel> = {
   slots: {
     title: "Slots over time",
     windows: [LIVE, HOUR_WINDOW, SIX_HOURS, EPOCH],
-    opens: EPOCH,
     host: [
       SLOT_TIME,
       FINALITY,
@@ -203,7 +201,6 @@ export const PANELS: Record<Expandable, Panel> = {
   replay: {
     title: "Replay over time",
     windows: [LIVE, { label: "5 min", millis: 5 * MINUTE, step: 2 * SECOND }, QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
-    opens: QUARTER,
     host: [],
     slots: REPLAY_FIGURES,
     live: REPLAY_FIGURES,
@@ -217,7 +214,6 @@ export const PANELS: Record<Expandable, Panel> = {
   network: {
     title: "Host network over time",
     windows: [LIVE, QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
-    opens: HOUR_WINDOW,
     host: [
       { key: "net_in", label: "In", unit: "MB a second", scale: PER_MIB, tone: "sky" },
       { key: "net_out", label: "Out", unit: "MB a second", scale: PER_MIB, tone: "apricot" },
@@ -230,7 +226,6 @@ export const PANELS: Record<Expandable, Panel> = {
   machine: {
     title: "Machine over time",
     windows: [LIVE, QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
-    opens: SIX_HOURS,
     host: [
       { key: "cpu", label: "CPU busy", unit: "% of all cores", scale: 100, tone: "sky" },
       { key: "memory", label: "Memory in use", unit: "GB", scale: PER_GIB, tone: "lavender" },
@@ -244,7 +239,6 @@ export const PANELS: Record<Expandable, Panel> = {
   transactions: {
     title: "Transactions over time",
     windows: [LIVE, QUARTER, HOUR_WINDOW, SIX_HOURS, EPOCH],
-    opens: HOUR_WINDOW,
     host: [
       { key: "tps", label: "Transactions", unit: "a second", scale: 1, tone: "sky" },
       { key: "failed_tps", label: "Failed", unit: "a second", scale: 1, tone: "bad" },
@@ -348,11 +342,15 @@ export function cellTime(edges: readonly number[], cell: number): number {
   return edges[at] + (cell - at) * (edges[at + 1] - edges[at]);
 }
 
-/** What shows of a chart `shown` cells wide, `back` cells short of the end of what is drawn, or as many
- *  more as bring `time` into it. */
+/** What shows of a chart `shown` cells wide, `back` cells short of the end of what is drawn, or moved
+ *  just as far as brings `time` into it. */
 export function seenOf(edges: readonly number[], shown: number, back: number, time: number | null): Span {
   const at = time === null ? null : indexAt(edges, time);
-  const first = Math.min(edges.length - 1 - shown - back, at ?? Infinity);
+  let first = edges.length - 1 - shown - back;
+  if (time !== null && at !== null) {
+    if (time < cellTime(edges, first)) first = at;
+    else if (time >= cellTime(edges, first + shown)) first = at + 1 - shown;
+  }
   return { from: cellTime(edges, first), to: cellTime(edges, first + shown) };
 }
 
@@ -459,16 +457,22 @@ export function hostTrack(range: HostRange, figure: Figure): Track | null {
   };
 }
 
-/** The track with its highest among the steps from `from` on, where it was one before. */
-export function peakFrom(track: Track, from: number): Track {
-  if (track.peak.time >= from) return track;
+/** The track with its latest from before `page`, and its highest from there back to `from`. */
+export function counted(track: Track, from: number, page: number): Track {
+  const { edges, mean } = track;
+  const latest = latestOf(mean.filter((_, index) => edges[index] < page));
+  return { ...track, latest, peak: peakIn(track, from, page) };
+}
+
+function peakIn(track: Track, from: number, page: number): Track["peak"] {
+  if (track.peak.time >= from && track.peak.time < page) return track.peak;
   const { edges, high, highSlot } = track;
   let peak: Track["peak"] | null = null;
   high.forEach((value, index) => {
-    if (value === null || edges[index] < from || (peak !== null && value <= peak.value)) return;
+    if (value === null || edges[index] < from || edges[index] >= page || (peak !== null && value <= peak.value)) return;
     peak = { value, time: (edges[index] + edges[index + 1]) / 2, slot: highSlot?.[index] ?? null };
   });
-  return peak === null ? track : { ...track, peak };
+  return peak ?? track.peak;
 }
 
 /** One of the machine's figures, from the blocks where they are to be read and have it. */

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  counted,
   evenEdges,
   hostRequests,
   isDue,
-  peakFrom,
   runOf,
   sharedTrack,
   sized,
@@ -19,7 +19,7 @@ import {
 import type { Store } from "./store";
 import type { HostRange, SlotChart } from "./types";
 import { useRequests, useRewind } from "./useStore";
-import { SLOT_PX } from "./live";
+import { BEHIND_STEPS, SLOT_PX } from "./live";
 import { CLOSEST_SLOTS, type Axis, type Span } from "./chartZoom";
 
 const TICK_MS = 2_000;
@@ -27,8 +27,11 @@ const TICK_MS = 2_000;
  *  requests each, of the four a second the server answers without holding up the feed. */
 const LIVE_TICK_MS = 250;
 const LIVE_WAIT_MS = 900;
-/** Seconds it reads before those shown, for the charts to slide over. */
-const MARGIN_STEPS = 2;
+/** Seconds it reads before those shown, for the charts to slide over and a short drag. */
+const MARGIN_STEPS = BEHIND_STEPS + 3;
+/** Seconds it reads ahead of a page played faster than one times, for each time: as long as a reading
+ *  takes to come after the last. */
+const AHEAD_STEPS = 2;
 /** Seconds it reads after those shown to be dragged over on a past page. */
 const MOST_AHEAD = 60;
 
@@ -95,6 +98,8 @@ interface Reading extends Span {
   points: number;
   step: number;
   until: number;
+  /** The moment the page shows, short of `until` where it reads ahead. */
+  page: number;
   /** The most slots to be sent one by one. */
   each: number;
   margin: number;
@@ -103,7 +108,7 @@ interface Reading extends Span {
 
 /** Reads a panel's figures over one stretch of time. */
 async function readPanel(live: Store, panel: Panel, reading: Reading): Promise<Drawn> {
-  const { from, to, tip, points, step, until, each, margin, wide } = reading;
+  const { from, to, tip, points, step, until, page, each, margin, wide } = reading;
   const [host, slots] = await Promise.all([
     Promise.all(
       hostRequests(panel.host).map((series) => answered(live.request("host.range", { series, from, to, points }))),
@@ -126,6 +131,8 @@ async function readPanel(live: Store, panel: Panel, reading: Reading): Promise<D
     ...panel.host.map((figure) => sharedTrack(isAnswer(host) ? host : null, isAnswer(slots) ? slots : null, figure, run)),
     ...panel.slots.map((figure) => (isAnswer(slots) ? slotTrack(slots, figure, run) : null)),
   ];
+  /** The first step that can show without a drag. */
+  const first = from + (margin - BEHIND_STEPS) * step - (until - page);
   return {
     from,
     to,
@@ -134,7 +141,7 @@ async function readPanel(live: Store, panel: Panel, reading: Reading): Promise<D
     axis: run?.starts ?? [from, to],
     run,
     figures: [...panel.host, ...panel.slots],
-    tracks: margin > 0 ? tracks.map((track) => track && peakFrom(track, from + margin * step)) : tracks,
+    tracks: margin > 0 ? tracks.map((track) => track && counted(track, first, page)) : tracks,
     host,
     slots,
     margin,
@@ -196,14 +203,16 @@ export function useExpanded(panel: Panel, window: ChartWindow | null, still: boo
       owed = false;
       span ??= sized(window, pace);
       const { step } = span;
-      const margin = wide ? MOST_POINTS - span.millis / step : isRolling ? MARGIN_STEPS : 0;
+      const { live: isLive, going, playing, speed } = rewind.getState();
+      const most = wide ? MOST_AHEAD : isRolling && playing && speed > 1 ? speed * AHEAD_STEPS : 0;
+      const ahead = Math.max(0, Math.min(most, Math.floor((at - rewind.headed()) / step)));
+      const margin = wide ? MOST_POINTS - span.millis / step : isRolling ? MARGIN_STEPS + ahead : 0;
       const points = span.millis / step + margin;
-      const ahead = wide ? Math.min(MOST_AHEAD, Math.floor((at - rewind.headed()) / step)) : 0;
       // Live, the second still filling is left for the next reading.
-      const until = rewind.headed() - offset + (isRolling ? ahead - 1 : 0) * step;
+      const page = rewind.headed() - offset - (isRolling ? step : 0);
+      const until = page + ahead * step;
       const { from: shown, to } = spanAt(span, until);
       const from = shown - margin * step;
-      const { live: isLive, going } = rewind.getState();
       if (reading !== null) {
         if (!moved) return;
         again = to !== reading;
@@ -218,7 +227,7 @@ export function useExpanded(panel: Panel, window: ChartWindow | null, still: boo
       reading = to;
       asked = at;
       if (isRolling) rolledAt.current = at;
-      const drawn = await readPanel(live, panel, { from, to, tip, points, step, until, each: 0, margin, wide });
+      const drawn = await readPanel(live, panel, { from, to, tip, points, step, until, page, each: 0, margin, wide });
       reading = null;
       if (stale) return;
       if (again) {
@@ -293,7 +302,7 @@ export function useClose(panel: Panel, view: Span | null, width: () => number): 
     const each = Math.min(MOST_POINTS, Math.max(LEAST_EACH, Math.floor(width() / SLOT_PX)));
     const step = Math.ceil((to - from) / points);
     const until = rewind.headed() - offset;
-    const drawn = await readPanel(live, panel, { from, to, tip, points, step, until, each, margin: 0, wide: false });
+    const drawn = await readPanel(live, panel, { from, to, tip, points, step, until, page: until, each, margin: 0, wide: false });
     reading.current = false;
     if (isLost(drawn)) retry.current = setTimeout(() => void read(), TICK_MS);
     else if (wanted.current !== null) setClose(drawn);

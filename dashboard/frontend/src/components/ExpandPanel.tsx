@@ -34,7 +34,7 @@ import {
   type Track,
 } from "../expand";
 import { clockTime, count, whenText } from "../format";
-import { draggedTo, newestSlot, TURN } from "../live";
+import { BEHIND_STEPS, draggedTo, newestSlot, TURN } from "../live";
 import { openAddress, plainClick, slotAddress } from "../route";
 import { HAS_CLOCK } from "../slotHistory";
 import type { SkippedTurn, SkipReport, SlotChart, SlotState, TopBlock } from "../types";
@@ -93,8 +93,8 @@ export const ExpandPanel = memo(function ExpandPanel({
 }): ReactElement {
   const hasTips = useStoreValue((store) => store.get("summary", "tip_rates") != null);
   const panel = panelOf(name, hasTips);
-  const { title, windows, opens, host, ranked } = panel;
-  const [chosen, setChosen] = useState<ChartWindow>(opens);
+  const { title, windows, host, ranked } = panel;
+  const [chosen, setChosen] = useState<ChartWindow>(windows[0]);
   /** The stretch zoomed to, or null for the whole window. */
   const [view, setView] = useState<Span | null>(null);
   const [charts, setCharts] = useState<HTMLDivElement | null>(null);
@@ -120,9 +120,21 @@ export const ExpandPanel = memo(function ExpandPanel({
   const rolling = isLive && whole !== null && whole.margin > 0 ? whole : null;
   const cells = useMemo(() => rolling && cellsOf(rolling), [rolling]);
   const shownCells = rolling && cells ? cells.length - 1 - rolling.margin : 0;
+  const live = useRequests();
+  const clock = live.getClockOffset() ?? 0;
+  const rewind = useRewind();
+  /** Kept while the connection is lost, which has none. */
+  const lastClock = useRef(0);
+  /** The second the charts end at, where they go by the second. */
+  const secondEnd = useCallback((): number => {
+    lastClock.current = live.getClockOffset() ?? lastClock.current;
+    return (rewind.headed() - lastClock.current) / chosen.step - BEHIND_STEPS;
+  }, [live, rewind, chosen]);
+  const bySecond = rolling !== null && rolling.run === null;
   const { back: short, slid } = useRoll(
     charts,
     rolling && (rolling.run ? rolling.run.first + rolling.run.state.length : rolling.to / rolling.step),
+    bySecond ? secondEnd : null,
     shownCells,
     rolling?.margin ?? 0,
     isStill,
@@ -135,12 +147,9 @@ export const ExpandPanel = memo(function ExpandPanel({
     if (isThere) setDrag(null);
   }, [isThere]);
   const [aimed, setAimed] = useState<Aim | null>(null);
-  const live = useRequests();
-  const clock = live.getClockOffset() ?? 0;
   const node = useRef<HTMLDialogElement>(null);
   const escapedAt = useRef(-Infinity);
   const pressedOutside = useRef(false);
-  const rewind = useRewind();
   useLeaders(whole);
 
   useLayoutEffect(() => {
@@ -214,14 +223,17 @@ export const ExpandPanel = memo(function ExpandPanel({
       const pulled = pulling.current;
       const earliest = rewind.earliest();
       if (pulled === null || rolling === null || cells === null || rolled === null || earliest === null) return;
-      const undragged = cells.length - 1 - short + (drag?.cells ?? 0);
+      const stoppedShort = short - (drag?.cells ?? 0) + slid() * shownCells;
+      const undragged = cells.length - 1 - stoppedShort;
       const momentAt = (back: number): number => momentOf(rolling, cellTime(cells, undragged - back)) + clock;
       const { cells: back, aim } = draggedTo(
         { from: pulled.from, share, shown: shownCells, cellMs: lengthOf(rolled) / shownCells },
         momentAt,
         { earliest, now: Date.now(), isLive: isNow },
       );
-      pulled.drag = { cells: back, wide: pulled.drag?.wide || back < 0 || back > rolling.margin, landed: false };
+      // A line starts half a cell in.
+      const isPastDrawn = back < 0 || stoppedShort + back > rolling.margin - 1;
+      pulled.drag = { cells: back, wide: pulled.drag?.wide || isPastDrawn, landed: false };
       pulled.aim = aim;
       setDrag(pulled.drag);
       setAimed(aim);
@@ -259,6 +271,8 @@ export const ExpandPanel = memo(function ExpandPanel({
   const inView = run && seen ? slotsWithin(run, seen) : view !== null && drawn === close ? windowOf(close, view) : null;
   const answer = answerOf(drawn);
   const listed = answerOf(words);
+  /** When the charts in view end: by the second, that is short of what is drawn. */
+  const ends = bySecond && !isStill && !moving ? secondEnd() * chosen.step : (seen?.to ?? 0);
   const isMoving = moving && !bySlot && drag === null && !(rolling && isNow);
   /** One step back: the slider or a drag goes first, then a held moment, then the zoom. */
   const back = (): void => {
@@ -381,6 +395,7 @@ export const ExpandPanel = memo(function ExpandPanel({
                     track={track}
                     words={words.tracks[index] ?? track}
                     settled={rolling?.run != null}
+                    past={bySecond}
                     axis={drawn.axis}
                     run={run}
                     frame={frame}
@@ -407,15 +422,15 @@ export const ExpandPanel = memo(function ExpandPanel({
                 </div>
               ) : (
                 <div className="expand-x" aria-hidden="true">
-                  <span>{whenText(seen.from)}</span>
+                  <span>{whenText(ends - lengthOf(seen))}</span>
                   {inView ? (
                     <span className="expand-x-slots">
                       slots {count(inView[0])} to {count(inView[1])}
                     </span>
                   ) : (
-                    <span>{whenText((seen.from + seen.to) / 2)}</span>
+                    <span>{whenText(ends - lengthOf(seen) / 2)}</span>
                   )}
-                  <span>{whenText(seen.to)}</span>
+                  <span>{whenText(ends)}</span>
                 </div>
               )}
             </div>
@@ -457,7 +472,7 @@ interface Drag {
 const NEXT_MS = 250;
 
 /** The moment the page shows, on the validator's clock, for its live window to end at `to`. */
-const momentOf = ({ run, step }: Drawn, to: number): number => (run ? to + NEXT_MS : Math.round(to / step) * step + step - 1);
+const momentOf = ({ run, step }: Drawn, to: number): number => to + (run ? NEXT_MS : BEHIND_STEPS * step);
 
 /** A `cancel` this soon after Escape is of the same press. */
 const SAME_PRESS_MS = 50;
@@ -742,6 +757,7 @@ const TrackRow = memo(function TrackRow({
   track,
   words,
   settled,
+  past,
   axis,
   run,
   frame,
@@ -758,6 +774,8 @@ const TrackRow = memo(function TrackRow({
   words: Track;
   /** Whether the average stands in for the latest, which would change too fast to read. */
   settled: boolean;
+  /** Whether its line runs on past the chart's edges. */
+  past: boolean;
   /** What the chart is drawn along, of which `frame` shows the part in `view`. */
   axis: Axis;
   run: SlotRun | null;
@@ -790,8 +808,9 @@ const TrackRow = memo(function TrackRow({
     const { top, cut } = figure.sol ? reachOfLine(track) : reach(track);
     const clipped = (values: readonly (number | null)[]): (number | null)[] =>
       values.map((value) => (value === null ? null : Math.min(value, top)));
-    // Each reading over its step's middle, but the first and last out to the chart's edges.
-    const placed = (step: number): number => placeOf(axis, step === 0 ? edges[0] : step === last ? edges[last + 1] : middle(step));
+    // Each reading over its step's middle, but the first and last out to the edges of a chart that ends there.
+    const placed = (step: number): number =>
+      placeOf(axis, past || (step > 0 && step < last) ? middle(step) : step === 0 ? edges[0] : edges[last + 1]);
     return {
       top,
       cut,
@@ -800,7 +819,7 @@ const TrackRow = memo(function TrackRow({
       bars: null,
       blocks: null,
     };
-  }, [figure, track, axis, edges, isSlots]);
+  }, [figure, track, axis, edges, isSlots, past]);
   const behind = useMemo(() => (run ? runPaths(run) : null), [run]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {

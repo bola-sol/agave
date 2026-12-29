@@ -226,8 +226,11 @@ export function useZoom(
     () => ({
       onStep: (edges, by) => {
         if (now.current === null) return;
-        const { view, bounds, pick } = now.current;
-        const next = pick === null ? steppedTo(edges, view.to - 1, 0) : steppedTo(edges, pick.time, by);
+        const { view, bounds, pick, slid } = now.current;
+        // The last step in view, or the one before where it is not half in.
+        const end = view.to - 1 - (slid?.() ?? 0) * lengthOf(view);
+        const last = steppedTo(edges, end, 0);
+        const next = pick !== null ? steppedTo(edges, pick.time, by) : last < end ? last : steppedTo(edges, end, -1);
         const time = Math.min(bounds.to - 1, Math.max(bounds.from, next));
         onPick({ time, held: true });
         now.current = { ...now.current, pick: { time, held: true } };

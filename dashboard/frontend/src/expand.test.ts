@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aimedAt, cellTime, EXPANDABLE, hostRequests, hostTrack, isDue, keyedTo, labelledShares, liveKeys, panelOf, PANELS, peakFrom, placed, reach, reachOfBars, reachOfLine, runOf, seenOf, sharedTrack, shareText, sized, skippedText, slotKeys, slotsWithin, slotTrack, spanAt, stepAt, steppedTo, valueText, type Track } from "./expand";
+import { aimedAt, cellTime, counted, EXPANDABLE, hostRequests, hostTrack, isDue, keyedTo, labelledShares, liveKeys, panelOf, PANELS, placed, reach, reachOfBars, reachOfLine, runOf, seenOf, sharedTrack, shareText, sized, skippedText, slotKeys, slotsWithin, slotTrack, spanAt, stepAt, steppedTo, valueText, type Track } from "./expand";
 import type { HostRange, SlotChart } from "./types";
 
 const MOST_POINTS = 240;
@@ -52,8 +52,7 @@ const track = (mean: (number | null)[], high: (number | null)[]): Track => ({
 describe("PANELS", () => {
   it("asks for whole steps, no more than a reply holds", () => {
     for (const panel of EXPANDABLE) {
-      const { windows, opens, host } = PANELS[panel];
-      expect(windows).toContain(opens);
+      const { windows, host } = PANELS[panel];
       for (const { millis, step } of windows) {
         expect(millis % step).toBe(0);
         expect(millis / step).toBeLessThanOrEqual(MOST_POINTS);
@@ -100,10 +99,10 @@ describe("panelOf", () => {
 });
 
 describe("the live window", () => {
-  it("comes first in every panel, which does not open on it", () => {
+  it("comes first in every panel, which opens on it", () => {
     for (const panel of EXPANDABLE) {
-      const { windows, opens } = PANELS[panel];
-      expect([windows[0].live, opens.live, windows.filter(({ live }) => live).length]).toEqual([true, undefined, 1]);
+      const { windows } = PANELS[panel];
+      expect([windows[0].live, windows.filter(({ live }) => live).length]).toEqual([true, 1]);
     }
   });
 
@@ -138,6 +137,14 @@ describe("seenOf", () => {
     expect([-3, 5, 9].map((time) => seenOf(edges, 6, 0, time))).toEqual(Array(3).fill({ from: 2, to: 8 }));
   });
 
+  it("goes on for a moment read but not yet in view", () => {
+    expect(seenOf(edges, 5, 2.5, 6.5)).toEqual({ from: 2, to: 7 });
+  });
+
+  it("stays put for a moment in a cell half in view", () => {
+    expect([0.6, 5.4].map((time) => seenOf(edges, 5, 2.5, time))).toEqual(Array(2).fill({ from: 0.5, to: 5.5 }));
+  });
+
   it("is dragged past what is drawn, either way and by parts of a cell", () => {
     expect([3.5, -1.5].map((back) => seenOf(edges, 6, back, null))).toEqual([
       { from: -1.5, to: 4.5 },
@@ -152,21 +159,30 @@ describe("cellTime", () => {
   });
 });
 
-describe("peakFrom", () => {
+describe("counted", () => {
   const whole: Track = { ...track([1, 2, 1, 3], [9, 4, null, 5]), highSlot: [40, 41, null, 43], peak: { value: 9, time: 0.4, slot: 40 } };
 
   it("finds the highest step from there on, where the highest was before", () => {
-    expect(peakFrom(whole, 1).peak).toEqual({ value: 5, time: 3.5, slot: 43 });
-    expect(peakFrom(whole, 0)).toBe(whole);
+    expect(counted(whole, 1, 4).peak).toEqual({ value: 5, time: 3.5, slot: 43 });
+    expect(counted(whole, 0, 4).peak).toBe(whole.peak);
   });
 
   it("keeps the highest there is where nothing follows", () => {
-    expect(peakFrom(whole, 4)).toBe(whole);
+    expect(counted(whole, 4, 4).peak).toBe(whole.peak);
+  });
+
+  it("takes no highest from past the moment the page shows", () => {
+    const { peak } = counted({ ...whole, peak: { value: 9, time: 3.5, slot: 43 }, high: [2, 4, null, 9] }, 0, 3);
+    expect(peak).toEqual({ value: 4, time: 1.5, slot: 41 });
+  });
+
+  it("takes no latest from past the moment the page shows", () => {
+    expect([4, 3, 2.5].map((page) => counted(whole, 0, page).latest)).toEqual([3, 1, 1]);
   });
 });
 
 describe("sized", () => {
-  const epochs = EXPANDABLE.map((name) => PANELS[name].windows.at(-1) ?? PANELS[name].opens);
+  const epochs = EXPANDABLE.map((name) => PANELS[name].windows.at(-1) ?? PANELS[name].windows[0]);
 
   it("ends every panel's windows with an epoch, sized to the pace of slots", () => {
     for (const window of epochs) {
