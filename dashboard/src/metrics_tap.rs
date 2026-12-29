@@ -56,6 +56,11 @@ const WORKER_ERROR_METRICS: &str = "banking_stage_worker_error_metrics";
 const ACCOUNTS_LOADS: &str = "accounts_db_load_accounts";
 const ACCOUNTS_STORES: &str = "accounts_db-stores";
 const ACCOUNTS_FLUSH: &str = "accounts_db-flush_accounts_cache";
+const ACCOUNTS_CLEAN: &str = "clean_accounts";
+const ACCOUNTS_SHRINK: &str = "shrink_stats";
+const ACCOUNTS_SHRINK_ANCIENT: &str = "shrink_ancient_stats";
+/// Times a whole shrink pass, which `shrink_stats` does not.
+const ACCOUNTS_SHRINK_PASS: &str = "shrink_candidate_slots";
 
 /// The program cache's counters, reported and reset once per bank, so each point is one slot's
 /// work.
@@ -235,6 +240,7 @@ pub struct MetricsTap {
     pub repair_sent_millis: AtomicU64,
 
     accounts: Mutex<AccountsSet>,
+    upkeep: Mutex<UpkeepSet>,
     memory: Mutex<MemorySet>,
 
     program_cache: Mutex<ProgramCacheSet>,
@@ -637,6 +643,28 @@ counter_totals! {
     }
 }
 
+counter_totals! {
+    /// The ordinary and ancient passes run in turn on one thread, so `micros` is wall time.
+    pub struct ShrinkTotals {
+        pub reclaimed: u64,
+        pub rewritten: u64,
+        pub micros: u64,
+    }
+}
+
+/// One run of clean, which reports as it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CleanRun {
+    pub removed: u64,
+    pub micros: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct UpkeepSet {
+    shrink: ShrinkTotals,
+    last_clean: Option<CleanRun>,
+}
+
 /// Levels. The difference between the two storage figures is what shrink reclaims.
 #[derive(Debug, Clone, Copy, Default)]
 struct AccountsLevels {
@@ -979,6 +1007,8 @@ pub struct TapCounters {
     pub accounts_storage_count: u64,
     pub accounts_cache_bytes: u64,
     pub accounts_cache_entries: u64,
+    pub shrink: ShrinkTotals,
+    pub last_clean: Option<CleanRun>,
     pub program_cache: ProgramCacheTotals,
     pub program_cache_water_level: u64,
     pub quic: QuicTotals,
@@ -1059,6 +1089,9 @@ impl MetricsTap {
             WFSM_GOSSIP => self.remember_stake_in_gossip(point),
             COST_TRACKER => self.remember_cost(point),
             ACCOUNTS_LOADS | ACCOUNTS_STORES | ACCOUNTS_FLUSH => add_to(&self.accounts, point),
+            ACCOUNTS_CLEAN | ACCOUNTS_SHRINK | ACCOUNTS_SHRINK_ANCIENT | ACCOUNTS_SHRINK_PASS => {
+                add_to(&self.upkeep, point)
+            }
             ACCOUNTS_INDEX | ACCOUNTS_WRITE_CACHE | BLOCKSTORE_CFS => add_to(&self.memory, point),
             PROGRAM_CACHE => add_to(&self.program_cache, point),
             QUIC_TPU => add_to(&self.quic, point),
@@ -1810,6 +1843,7 @@ impl MetricsTap {
 
     pub fn counters(&self) -> TapCounters {
         let accounts = copy_of(&self.accounts);
+        let upkeep = copy_of(&self.upkeep);
         let program_cache = copy_of(&self.program_cache);
         let gossip = copy_of(&self.gossip);
         let (quic, quic_forwards, quic_vote) = (
@@ -1846,6 +1880,8 @@ impl MetricsTap {
             accounts_storage_count: accounts.levels.storage_count,
             accounts_cache_bytes: accounts.levels.cache_bytes,
             accounts_cache_entries: accounts.levels.cache_entries,
+            shrink: upkeep.shrink,
+            last_clean: upkeep.last_clean,
             program_cache: program_cache.totals,
             program_cache_water_level: program_cache.water_level,
             quic: quic.totals,
@@ -1892,6 +1928,28 @@ impl AddPoint for AccountsSet {
                 "num_loaded_from_index_storage" => &mut totals.loaded_from_storage,
                 "num_accounts_stored" => &mut totals.stored_accounts,
                 "account_bytes_stored" => &mut totals.stored_bytes,
+                _ => continue,
+            };
+            add_value(counter, value);
+        }
+    }
+}
+
+impl AddPoint for UpkeepSet {
+    fn add_point(&mut self, point: &DataPoint) {
+        if point.name == ACCOUNTS_CLEAN {
+            let field = |wanted| number_named(point, wanted).unwrap_or_default();
+            self.last_clean = Some(CleanRun {
+                removed: field("num_accounts_removed_from_index"),
+                micros: field("total_us"),
+            });
+            return;
+        }
+        for (name, value) in &point.fields {
+            let counter = match *name {
+                "bytes_removed" => &mut self.shrink.reclaimed,
+                "bytes_written" => &mut self.shrink.rewritten,
+                "shrink_all_us" | "total_us" => &mut self.shrink.micros,
                 _ => continue,
             };
             add_value(counter, value);
@@ -3825,6 +3883,76 @@ mod tests {
         assert_eq!(counters.accounts.stored_bytes, 64_000);
         assert_eq!(counters.accounts_storage_alive_bytes, 27_700_000_000);
         assert_eq!(counters.accounts_storage_count, 812);
+    }
+
+    #[test]
+    fn test_shrink_adds_up_and_clean_keeps_its_last_run() {
+        let tap = MetricsTap::default();
+        for point in [
+            named(
+                ACCOUNTS_CLEAN,
+                &[
+                    ("total_us", "4000i"),
+                    ("num_accounts_removed_from_index", "30i"),
+                ],
+            ),
+            named(
+                ACCOUNTS_CLEAN,
+                &[
+                    ("total_us", "300i"),
+                    ("num_accounts_removed_from_index", "5i"),
+                ],
+            ),
+            named(
+                ACCOUNTS_SHRINK,
+                &[("bytes_removed", "700i"), ("bytes_written", "9000i")],
+            ),
+            named(ACCOUNTS_SHRINK_PASS, &[("shrink_all_us", "6000i")]),
+            named(
+                ACCOUNTS_SHRINK_ANCIENT,
+                &[
+                    ("total_us", "500i"),
+                    ("bytes_removed", "20i"),
+                    ("bytes_written", "100i"),
+                ],
+            ),
+        ] {
+            tap.observe(&point);
+        }
+
+        let counters = tap.counters();
+        assert_eq!(
+            counters.shrink,
+            ShrinkTotals {
+                reclaimed: 720,
+                rewritten: 9_100,
+                micros: 6_500,
+            }
+        );
+        assert_eq!(
+            counters.last_clean,
+            Some(CleanRun {
+                removed: 5,
+                micros: 300,
+            })
+        );
+    }
+
+    #[test]
+    fn test_shrink_leaves_the_storage_figures_alone() {
+        // Its points share field names with the ones the storage figures come from.
+        let tap = MetricsTap::default();
+        tap.observe(&named(ACCOUNTS_STORES, &[("total_alive_bytes", "900i")]));
+        for point in [ACCOUNTS_SHRINK, ACCOUNTS_SHRINK_ANCIENT] {
+            tap.observe(&named(
+                point,
+                &[("total_alive_bytes", "7i"), ("num_accounts_stored", "50i")],
+            ));
+        }
+
+        let counters = tap.counters();
+        assert_eq!(counters.accounts_storage_alive_bytes, 900);
+        assert_eq!(counters.accounts.stored_accounts, 0);
     }
 
     #[test]

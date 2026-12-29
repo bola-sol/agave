@@ -59,6 +59,22 @@ export interface AccountsCache {
   /** What the window spans, for turning totals into rates. */
   window_seconds: number;
   disk: AccountsDisk | null;
+  /** Null until the validator first shrinks, absent from older recordings. */
+  shrink?: AccountsShrink | null;
+  /** The last run, whenever it was. */
+  clean?: AccountsClean | null;
+}
+
+export interface AccountsShrink {
+  reclaimed: number;
+  rewritten: number;
+  micros: number;
+}
+
+export interface AccountsClean {
+  /** Accounts gone from the index, not old versions of live ones. */
+  removed: number;
+  micros: number;
 }
 
 export interface AccountsDisk {

@@ -1,10 +1,12 @@
 import { useEffect, useState, type ReactNode, type ReactElement } from "react";
 import {
   accountsGloss,
+  cleanLine,
   programGloss,
   rateTone,
   readOpenSections,
   servedFromMemory,
+  shrinkLine,
   writeOpenSections,
 } from "../caches";
 import { bytes, count, percent } from "../format";
@@ -211,6 +213,7 @@ function AccountsBody({ accounts }: { accounts: AccountsCache }) {
   const perSecond = (total: number) =>
     accounts.window_seconds > 0 ? total / accounts.window_seconds : 0;
   const disk = accounts.disk;
+  const { shrink, clean } = accounts;
   const live = disk && disk.allocated > 0 ? disk.used / disk.allocated : null;
 
   return (
@@ -267,6 +270,18 @@ function AccountsBody({ accounts }: { accounts: AccountsCache }) {
               label="Storage files"
               explain="Storage files the accounts data is spread across."
               value={count(disk.storages)}
+            />
+            <Stat
+              label="Shrink reclaimed"
+              explain="Dead bytes shrink removed from storage files in the last minute."
+              value={shrink ? bytes(shrink.reclaimed) : "—"}
+              sub={shrink ? shrinkLine(shrink) : undefined}
+            />
+            <Stat
+              label="Clean removed"
+              explain="Index entries the last clean removed for closed accounts."
+              value={clean ? count(clean.removed) : "—"}
+              sub={clean ? cleanLine(clean) : undefined}
             />
           </div>
         </>

@@ -11,8 +11,8 @@ use {
         metrics_tap::{
             AccountsFiles, AccountsTotals, BundleTotals, ExecutedTotals, GOSSIP_ENTRY_TYPES,
             GossipEntryTotals, GossipTotals, LedgerFiles, MemoryParts, MetricsTap,
-            ProgramCacheTotals, QuicLevels, QuicTotals, ReplaySlotTimes, TapCounters, VerifyTotals,
-            WindowedCounters, XdpConfig,
+            ProgramCacheTotals, QuicLevels, QuicTotals, ReplaySlotTimes, ShrinkTotals, TapCounters,
+            VerifyTotals, WindowedCounters, XdpConfig,
         },
         net_ifaces::{self, InterfaceKind, InterfaceReading},
         net_stats::{self, Counted, InterfaceCounters, NetCounters, NetReading},
@@ -104,6 +104,25 @@ pub struct AccountsCache {
     pub window_seconds: f64,
 
     pub disk: Option<AccountsDisk>,
+
+    /// `None` until the validator first shrinks; noughts are a quiet window.
+    pub shrink: Option<AccountsShrink>,
+    /// The last run rather than the window, which is about as long as the wait between runs.
+    pub clean: Option<AccountsClean>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AccountsShrink {
+    pub reclaimed: u64,
+    pub rewritten: u64,
+    pub micros: u64,
+}
+
+/// `removed` counts accounts gone from the index, not old versions of live ones.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AccountsClean {
+    pub removed: u64,
+    pub micros: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -2022,6 +2041,7 @@ impl TurbineMeter {
 struct AccountsMeter {
     cache_window: VecDeque<(u64, u64, u64)>,
     window: VecDeque<AccountsTotals>,
+    shrink: VecDeque<ShrinkTotals>,
     published: Debounced<Option<AccountsCache>>,
 }
 
@@ -2030,6 +2050,7 @@ impl AccountsMeter {
         Self {
             cache_window: VecDeque::with_capacity(ACCOUNTS_CACHE_WINDOW),
             window: VecDeque::with_capacity(ACCOUNTS_CACHE_WINDOW),
+            shrink: VecDeque::with_capacity(ACCOUNTS_CACHE_WINDOW),
             published: Debounced::new(TOPIC_SUMMARY, "accounts_cache"),
         }
     }
@@ -2055,6 +2076,11 @@ impl AccountsMeter {
             current.accounts.since(&previous.accounts),
             ACCOUNTS_CACHE_WINDOW,
         );
+        let shrunk = sum_window(
+            &mut self.shrink,
+            current.shrink.since(&previous.shrink),
+            ACCOUNTS_CACHE_WINDOW,
+        );
         // What the window actually spans, not what it will span once full. A
         // rate taken against the full minute would read low for the first one.
         let window_seconds = self.cache_window.len() as f64 * METER_INTERVAL.as_secs_f64();
@@ -2066,6 +2092,15 @@ impl AccountsMeter {
                 .accounts_storage_bytes
                 .saturating_sub(current.accounts_storage_alive_bytes),
             storages: current.accounts_storage_count,
+        });
+        let shrink = (current.shrink.micros > 0).then_some(AccountsShrink {
+            reclaimed: shrunk.reclaimed,
+            rewritten: shrunk.rewritten,
+            micros: shrunk.micros,
+        });
+        let clean = current.last_clean.map(|run| AccountsClean {
+            removed: run.removed,
+            micros: run.micros,
         });
 
         let rate =
@@ -2082,6 +2117,8 @@ impl AccountsMeter {
                 stored_bytes: totals.stored_bytes,
                 window_seconds,
                 disk,
+                shrink,
+                clean,
             });
         self.published.publish(publisher, rate);
     }
@@ -2356,7 +2393,7 @@ fn push_history<T: Serialize>(
 mod tests {
     use {
         super::*,
-        crate::{fixture::fixture, host_history::SeriesKey},
+        crate::{fixture::fixture, host_history::SeriesKey, metrics_tap::CleanRun},
         solana_metrics::datapoint::DataPoint,
         solana_pubkey::Pubkey,
         solana_rpc::optimistically_confirmed_bank_tracker::BankNotification,
@@ -2880,6 +2917,47 @@ mod tests {
             !votor.quic,
             "kept on this card rather than the TPU path card"
         );
+    }
+
+    #[test]
+    fn test_shrink_goes_quiet_with_the_window_and_the_last_clean_stays() {
+        let harness = fixture();
+        let mut meter = AccountsMeter::new();
+        let published = || harness.published_key("summary", "accounts_cache").unwrap();
+
+        let unseen = TapCounters {
+            accounts_cache_hits: 1,
+            ..TapCounters::default()
+        };
+        meter.tick(&TapCounters::default(), &unseen, &harness.publisher);
+        let before = published();
+        assert!(before.contains(r#""shrink":null,"clean":null"#), "{before}");
+
+        let ran = |reads: u64| TapCounters {
+            accounts_cache_hits: reads,
+            shrink: ShrinkTotals {
+                reclaimed: 700,
+                rewritten: 9_000,
+                micros: 6_000,
+            },
+            last_clean: Some(CleanRun {
+                removed: 30,
+                micros: 4_000,
+            }),
+            ..TapCounters::default()
+        };
+        let clean = r#""clean":{"removed":30,"micros":4000}"#;
+        meter.tick(&unseen, &ran(2), &harness.publisher);
+        let during = published();
+        let shrink = r#""shrink":{"reclaimed":700,"rewritten":9000,"micros":6000}"#;
+        assert!(during.contains(&format!("{shrink},{clean}")), "{during}");
+
+        for reads in 2..=61 {
+            meter.tick(&ran(reads), &ran(reads + 1), &harness.publisher);
+        }
+        let after = published();
+        let quiet = r#""shrink":{"reclaimed":0,"rewritten":0,"micros":0}"#;
+        assert!(after.contains(&format!("{quiet},{clean}")), "{after}");
     }
 
     #[test]
