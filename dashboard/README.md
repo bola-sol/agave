@@ -346,8 +346,8 @@ for what this node's own certificates left out per validator, both rebuilt
 every five seconds while either is asked for and once a minute otherwise,
 `epoch.query` for a held epoch's schedule, `slot.range` for a run of slots
 out of the packed history, which holds two days at 200 ms a slot, `host.range` for up to three
-of the once-a-second readings over a window, out of two days kept in ten-second
-bins, `slot.chart` for up to five of the packed history's figures over a window,
+of the once-a-second readings over a window, out of two days kept by the
+second, `slot.chart` for up to five of the packed history's figures over a window,
 a mean, a highest block and its slot per step, with the blocks highest by the
 first of them or the leaders who skipped most, `slot.search` for a page of
 the turns in the history that match a leader's name or key, a slot number, this

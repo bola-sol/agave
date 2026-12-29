@@ -1,6 +1,6 @@
 //! Once-a-second readings of the host, of transactions and of the node's place in the cluster, kept
-//! in ten-second bins for two days, so a page can chart them over hours. Filled as the meters read,
-//! and at startup from what the feed's recording holds.
+//! by the second for two days, so a page can chart them over hours or a few slots. Filled as the
+//! meters read, and at startup from what the feed's recording holds.
 
 use {
     crate::meters::{Host, Network, Tps},
@@ -8,10 +8,11 @@ use {
     std::collections::HashMap,
 };
 
-pub const BIN_MILLIS: u64 = 10_000;
+/// The finest step a reply draws.
+pub const SECOND_MILLIS: u64 = 1_000;
 
-/// Two days of bins, the recording's own reach, in about three megabytes.
-pub const BINS: usize = 17_280;
+/// Two days, the recording's own reach, in about ten megabytes.
+pub const SECONDS: usize = 172_800;
 
 /// The most points one reply draws per series.
 pub const MAX_POINTS: usize = 240;
@@ -26,8 +27,8 @@ const MAX_COUNTER_GAP_MILLIS: u64 = 15_000;
 /// quiet. Past a segment's length and some slack it was a stop instead.
 const MAX_RECORDED_QUIET_MILLIS: u64 = 660_000;
 
-/// The meters read once a second, so a recorded change came within about that.
-const READING_SECONDS: f64 = 1.0;
+/// Readings drift a few milliseconds past the second, so a line this close is the next reading.
+const HALF_SECOND_MILLIS: u64 = 500;
 
 const SERIES: usize = 14;
 
@@ -60,13 +61,6 @@ pub enum SeriesKey {
     FinalityFromLeader,
     /// Blocks on the cluster's chain yet to be replayed.
     BehindCluster,
-}
-
-impl SeriesKey {
-    /// Summed over a bin and divided by its seconds, rather than averaged.
-    fn counted(self) -> bool {
-        self == Self::UdpDrops
-    }
 }
 
 /// What one reading of the host adds; `None` where the reading lacks the figure.
@@ -210,44 +204,6 @@ struct RecordedPath {
     drops_total: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Bin {
-    sum: f32,
-    max: f32,
-    count: u8,
-}
-
-impl Bin {
-    fn add(&mut self, value: f32) {
-        self.add_counted(value, value);
-    }
-
-    /// A count over one reading's interval: the count joins the sum, its rate vies for the highest.
-    fn add_counted(&mut self, count: f32, rate: f32) {
-        self.max = if self.count == 0 {
-            rate
-        } else {
-            self.max.max(rate)
-        };
-        self.sum += count;
-        self.count = self.count.saturating_add(1);
-    }
-}
-
-/// One span of `BIN_MILLIS`; `index` is its place in time, so a row from a lap ago cannot answer
-/// for a current one.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Row {
-    index: u64,
-    bins: [Bin; SERIES],
-}
-
-impl Row {
-    fn is_empty(&self) -> bool {
-        self.bins.iter().all(|bin| bin.count == 0)
-    }
-}
-
 /// One series of a reply, a point per span: its mean and its highest reading, `None` where
 /// nothing was read.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -259,7 +215,7 @@ pub struct SeriesRange {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HostRange {
-    /// The window answered, in unix milliseconds: the one asked, widened to whole bins and held
+    /// The window answered, in unix milliseconds: the one asked, widened to whole seconds and held
     /// to the two days before its end.
     pub from: u64,
     pub to: u64,
@@ -271,9 +227,13 @@ pub struct HostRange {
 }
 
 pub struct HostHistory {
-    rows: Vec<Row>,
-    /// The bin of the latest reading, which sets how far back a row still counts.
-    newest: Option<u64>,
+    /// The unix second each place holds, nought for none, so one from a lap ago cannot answer for
+    /// a current one.
+    stamps: Vec<u32>,
+    /// A column per series beside `stamps`, NaN where a second lacks the figure.
+    values: [Vec<f32>; SERIES],
+    /// The second of the latest reading, which sets how far back one still counts; nought for none.
+    newest: u64,
     /// Each port's drop total and when it was read, for the next reading's difference.
     drops: HashMap<u16, u64>,
     drops_at: Option<u64>,
@@ -291,8 +251,9 @@ impl Default for HostHistory {
 impl HostHistory {
     pub fn new() -> Self {
         Self {
-            rows: vec![Row::default(); BINS],
-            newest: None,
+            stamps: vec![0; SECONDS],
+            values: std::array::from_fn(|_| vec![f32::NAN; SECONDS]),
+            newest: 0,
             drops: HashMap::new(),
             drops_at: None,
             segment_opens: true,
@@ -300,38 +261,54 @@ impl HostHistory {
         }
     }
 
-    fn place(index: u64) -> usize {
-        // The remainder is below `BINS`, which fits.
-        index.checked_rem(BINS as u64).unwrap_or_default() as usize
+    fn second(at_ms: u64) -> u64 {
+        at_ms.checked_div(SECOND_MILLIS).unwrap_or_default()
     }
 
-    /// The row for a moment, emptied of an older lap's readings; `None` for a moment a lap or more
-    /// behind what the row already holds.
-    fn row(&mut self, at_ms: u64) -> Option<&mut Row> {
-        let index = at_ms.checked_div(BIN_MILLIS)?;
-        let row = self.rows.get_mut(Self::place(index))?;
-        if row.index > index && !row.is_empty() {
+    fn place(second: u64) -> usize {
+        // The remainder is below `SECONDS`, which fits.
+        second.checked_rem(SECONDS as u64).unwrap_or_default() as usize
+    }
+
+    /// The place for a second, emptied of an older lap's readings; `None` for a second a lap or
+    /// more behind what the place already holds.
+    fn claim(&mut self, second: u64) -> Option<usize> {
+        let stamp = u32::try_from(second).ok()?;
+        let place = Self::place(second);
+        let held = self.stamps.get_mut(place)?;
+        if *held > stamp {
             return None;
         }
-        if row.index != index {
-            *row = Row {
-                index,
-                ..Row::default()
-            };
+        if *held != stamp {
+            *held = stamp;
+            for column in &mut self.values {
+                if let Some(value) = column.get_mut(place) {
+                    *value = f32::NAN;
+                }
+            }
         }
-        self.newest = Some(self.newest.map_or(index, |newest| newest.max(index)));
-        self.rows.get_mut(Self::place(index))
+        self.newest = self.newest.max(second);
+        Some(place)
+    }
+
+    /// Two readings in one second leave the higher.
+    fn put(&mut self, second: u64, key: SeriesKey, value: f32) {
+        let Some(place) = self.claim(second) else {
+            return;
+        };
+        if let Some(held) = self
+            .values
+            .get_mut(key as usize)
+            .and_then(|column| column.get_mut(place))
+        {
+            // The one that is a number, where the other is not.
+            *held = held.max(value);
+        }
     }
 
     fn add(&mut self, at_ms: u64, key: SeriesKey, value: Option<f64>) {
-        let Some(value) = value.filter(|value| value.is_finite()) else {
-            return;
-        };
-        if let Some(bin) = self
-            .row(at_ms)
-            .and_then(|row| row.bins.get_mut(key as usize))
-        {
-            bin.add(value as f32);
+        if let Some(value) = value.filter(|value| value.is_finite()) {
+            self.put(Self::second(at_ms), key, value as f32);
         }
     }
 
@@ -382,15 +359,6 @@ impl HostHistory {
         self.add(at_ms, SeriesKey::FailedTps, Some(failed));
     }
 
-    fn add_drops(&mut self, at_ms: u64, count: u64, seconds: f64) {
-        if let Some(bin) = self
-            .row(at_ms)
-            .and_then(|row| row.bins.get_mut(SeriesKey::UdpDrops as usize))
-        {
-            bin.add_counted(count as f32, (count as f64 / seconds) as f32);
-        }
-    }
-
     /// Holds `totals` for the next reading and gives what was dropped since the last on the ports
     /// both name. A port whose total went back counts nothing, as when its socket is bound again.
     fn take_drops(
@@ -416,7 +384,7 @@ impl HostHistory {
     }
 
     /// Each port's running drop total, as the meters read it every second. What was dropped since
-    /// the last reading is counted as a rate over the time between, but not across a long gap.
+    /// the last reading is a rate over the time between, but not across a long gap.
     pub fn note_drops(&mut self, at_ms: u64, totals: impl IntoIterator<Item = (u16, u64)>) {
         let gap = self
             .drops_at
@@ -424,7 +392,12 @@ impl HostHistory {
             .filter(|gap| (1..=MAX_COUNTER_GAP_MILLIS).contains(gap));
         let dropped = self.take_drops(at_ms, totals);
         if let (Some(gap), Some(count)) = (gap, dropped) {
-            self.add_drops(at_ms, count, gap as f64 / 1000.0);
+            let seconds = gap as f64 / SECOND_MILLIS as f64;
+            let rate = (count as f64 / seconds) as f32;
+            let this = Self::second(at_ms);
+            for back in 0..(seconds.round() as u64).max(1) {
+                self.put(this.saturating_sub(back), SeriesKey::UdpDrops, rate);
+            }
         }
     }
 
@@ -434,7 +407,7 @@ impl HostHistory {
     }
 
     /// A recorded line of drop totals. Within a segment each line carries on from the last and the
-    /// bins between read nought; a segment's first line does so only as an `opening` copy that
+    /// seconds between read nought; a segment's first line does so only as an `opening` copy that
     /// repeats the last, and otherwise starts another run whose totals count from elsewhere.
     pub fn note_recorded_drops(&mut self, at_ms: u64, totals: Vec<(u16, u64)>, opening: bool) {
         let first = std::mem::take(&mut self.segment_opens);
@@ -451,16 +424,16 @@ impl HostHistory {
         let Some(before) = before.filter(|_| !first || (opening && repeats)) else {
             return;
         };
-        let quiet_from = before
-            .checked_div(BIN_MILLIS)
-            .unwrap_or_default()
-            .saturating_add(1);
-        let this = at_ms.checked_div(BIN_MILLIS).unwrap_or_default();
-        for index in quiet_from..this {
-            self.add_drops(index.saturating_mul(BIN_MILLIS), 0, READING_SECONDS);
+        // The readings between the two lines, a second apart, found nothing new.
+        let quiet = (before.saturating_add(SECOND_MILLIS)
+            ..at_ms.saturating_sub(HALF_SECOND_MILLIS))
+            .step_by(SECOND_MILLIS as usize);
+        for quiet_ms in quiet {
+            self.put(Self::second(quiet_ms), SeriesKey::UdpDrops, 0.0);
         }
+        // The meters read once a second, so a recorded change came within about that.
         if let Some(count) = dropped {
-            self.add_drops(at_ms, count, READING_SECONDS);
+            self.put(Self::second(at_ms), SeriesKey::UdpDrops, count as f32);
         }
     }
 
@@ -507,80 +480,74 @@ impl HostHistory {
         })
     }
 
-    /// Whether a bin is within two days of the newest reading.
-    fn in_reach(&self, index: u64) -> bool {
+    /// The oldest second within two days of the newest reading.
+    fn oldest(&self) -> u64 {
         self.newest
-            .is_some_and(|newest| index.saturating_add(BINS as u64) > newest)
+            .saturating_sub((SECONDS as u64).saturating_sub(1))
     }
 
-    /// Takes every span `older` holds and this does not, so what was read back at startup fills in
-    /// behind what has been read since. A span stamped after `now_ms` came off a clock that ran
-    /// ahead and is left out, or it would put every true reading out of reach.
+    /// Takes every second `older` holds and this does not, so what was read back at startup fills
+    /// in behind what has been read since. A second stamped after `now_ms` came off a clock that
+    /// ran ahead and is left out, or it would put every true reading out of reach.
     pub fn merge(&mut self, older: &HostHistory, now_ms: u64) {
-        let now = now_ms.checked_div(BIN_MILLIS).unwrap_or_default();
-        let theirs = || {
-            older
-                .rows
-                .iter()
-                .enumerate()
-                .filter(move |(_, row)| !row.is_empty() && row.index <= now)
-        };
-        self.newest = self.newest.max(theirs().map(|(_, row)| row.index).max());
-        for (place, theirs) in theirs() {
-            if !self.in_reach(theirs.index) {
-                continue;
+        let now = Self::second(now_ms);
+        let read = |stamp: u32| stamp > 0 && u64::from(stamp) <= now;
+        let theirs = older.stamps.iter().copied().filter(|stamp| read(*stamp));
+        self.newest = self.newest.max(theirs.max().map_or(0, u64::from));
+        let oldest = self.oldest();
+        let mut taken = Vec::new();
+        for (place, (ours, theirs)) in self.stamps.iter_mut().zip(&older.stamps).enumerate() {
+            if read(*theirs) && u64::from(*theirs) >= oldest && *theirs > *ours {
+                *ours = *theirs;
+                taken.push(place);
             }
-            let Some(row) = self.rows.get_mut(place) else {
-                continue;
-            };
-            if row.is_empty() || theirs.index > row.index {
-                *row = *theirs;
+        }
+        for (ours, theirs) in self.values.iter_mut().zip(&older.values) {
+            for place in &taken {
+                if let (Some(ours), Some(theirs)) = (ours.get_mut(*place), theirs.get(*place)) {
+                    *ours = *theirs;
+                }
             }
         }
     }
 
-    fn held(&self, index: u64) -> Option<&Row> {
-        self.rows
-            .get(Self::place(index))
-            .filter(|row| row.index == index && !row.is_empty() && self.in_reach(index))
-    }
-
     /// When the oldest reading within reach of the newest was taken.
     fn held_from(&self) -> Option<u64> {
-        self.rows
+        let oldest = self.oldest();
+        self.stamps
             .iter()
-            .filter(|row| !row.is_empty() && self.in_reach(row.index))
-            .map(|row| row.index)
+            .filter(|stamp| **stamp > 0)
+            .map(|stamp| u64::from(*stamp))
+            .filter(|second| *second >= oldest)
             .min()
-            .map(|index| index.saturating_mul(BIN_MILLIS))
+            .map(|second| second.saturating_mul(SECOND_MILLIS))
     }
 
-    /// `keys` over `from..to` in at most `points` steps of whole bins. A window longer than two
+    /// `keys` over `from..to` in at most `points` steps of whole seconds. A window longer than two
     /// days keeps its newest end, and one reaching past what is held answers with empty points
     /// there, not an error.
     pub fn range(&self, keys: &[SeriesKey], from: u64, to: u64, points: usize) -> HostRange {
-        let last = to
-            .saturating_sub(1)
-            .checked_div(BIN_MILLIS)
-            .unwrap_or_default();
-        let first = from
-            .checked_div(BIN_MILLIS)
-            .unwrap_or_default()
-            .max(last.saturating_sub((BINS as u64).saturating_sub(1)))
+        let last = Self::second(to.saturating_sub(1));
+        let first = Self::second(from)
+            .max(last.saturating_sub((SECONDS as u64).saturating_sub(1)))
             .min(last);
         let end = last.saturating_add(1);
-        let bins = end.saturating_sub(first);
-        let points = (points.clamp(1, MAX_POINTS) as u64).min(bins);
-        // Whole bins to a step, rounded up so the steps cover the window.
-        let per_step = bins.div_ceil(points).max(1);
-        let steps = bins.div_ceil(per_step);
+        let seconds = end.saturating_sub(first);
+        let points = (points.clamp(1, MAX_POINTS) as u64).min(seconds);
+        // Whole seconds to a step, rounded up so the steps cover the window.
+        let per_step = seconds.div_ceil(points).max(1);
+        let steps = seconds.div_ceil(per_step);
         let series = keys
             .iter()
             .map(|key| {
+                let column = self
+                    .values
+                    .get(*key as usize)
+                    .map_or(&[][..], Vec::as_slice);
                 let (mean, max) = (0..steps)
                     .map(|step| {
                         let start = first.saturating_add(step.saturating_mul(per_step));
-                        self.point(*key, start, per_step.min(end.saturating_sub(start)))
+                        self.point(column, start, per_step.min(end.saturating_sub(start)))
                     })
                     .unzip();
                 SeriesRange {
@@ -591,43 +558,45 @@ impl HostHistory {
             })
             .collect();
         HostRange {
-            from: first.saturating_mul(BIN_MILLIS),
-            to: end.saturating_mul(BIN_MILLIS),
-            step_ms: per_step.saturating_mul(BIN_MILLIS),
+            from: first.saturating_mul(SECOND_MILLIS),
+            to: end.saturating_mul(SECOND_MILLIS),
+            step_ms: per_step.saturating_mul(SECOND_MILLIS),
             held_from: self.held_from(),
             series,
         }
     }
 
-    /// One step's mean and highest reading over `count` bins from `start`.
-    fn point(&self, key: SeriesKey, start: u64, count: u64) -> (Option<f32>, Option<f32>) {
+    /// One step's mean and highest reading over `count` seconds from `start`, two days at most.
+    fn point(&self, column: &[f32], start: u64, count: u64) -> (Option<f32>, Option<f32>) {
+        let oldest = self.oldest();
+        let place = Self::place(start);
+        let head = count.min(SECONDS.saturating_sub(place) as u64);
         let mut sum = 0f64;
-        let mut readings = 0u64;
-        let mut spans = 0u64;
-        let mut max: Option<f32> = None;
-        for index in start..start.saturating_add(count) {
-            let Some(bin) = self
-                .held(index)
-                .and_then(|row| row.bins.get(key as usize))
-                .filter(|bin| bin.count > 0)
+        let mut readings = 0u32;
+        let mut max = f32::NAN;
+        // The second run starts the ring over, where the step crosses its end.
+        for (place, start, count) in [
+            (place, start, head),
+            (0, start.saturating_add(head), count.saturating_sub(head)),
+        ] {
+            let places = place..place.saturating_add(count as usize);
+            let (Some(stamps), Some(values)) =
+                (self.stamps.get(places.clone()), column.get(places))
             else {
                 continue;
             };
-            sum += f64::from(bin.sum);
-            readings = readings.saturating_add(u64::from(bin.count));
-            spans = spans.saturating_add(1);
-            max = Some(max.map_or(bin.max, |held| held.max(bin.max)));
+            for ((stamp, value), second) in stamps.iter().zip(values).zip(start..) {
+                if u64::from(*stamp) == second && second >= oldest && !value.is_nan() {
+                    sum += f64::from(*value);
+                    readings = readings.saturating_add(1);
+                    max = max.max(*value);
+                }
+            }
         }
         if readings == 0 {
             return (None, None);
         }
-        // A count is spread over the seconds of the bins that hold one; a level is averaged.
-        let over = if key.counted() {
-            spans.saturating_mul(BIN_MILLIS) as f64 / 1000.0
-        } else {
-            readings as f64
-        };
-        (Some((sum / over) as f32), max)
+        (Some((sum / f64::from(readings)) as f32), Some(max))
     }
 }
 
@@ -771,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn test_readings_in_one_bin_give_its_mean_and_its_highest() {
+    fn test_readings_in_one_step_give_its_mean_and_its_highest() {
         let mut history = HostHistory::new();
         level(&mut history, T, 0.2);
         level(&mut history, T.saturating_add(1000), 0.4);
@@ -783,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_step_of_several_bins_weighs_each_reading_alike() {
+    fn test_a_step_weighs_each_reading_alike() {
         let mut history = HostHistory::new();
         level(&mut history, T, 1.0);
         level(&mut history, T.saturating_add(10_000), 0.0);
@@ -805,17 +774,18 @@ mod tests {
     }
 
     #[test]
-    fn test_a_range_is_never_finer_than_a_bin_nor_longer_than_asked() {
+    fn test_a_range_is_never_finer_than_a_second_nor_longer_than_asked() {
         let history = HostHistory::new();
         let fine = history.range(&[SeriesKey::Cpu], T, T.saturating_add(60_000), 240);
-        assert_eq!((fine.step_ms, fine.series[0].mean.len()), (10_000, 6));
+        assert_eq!((fine.step_ms, fine.series[0].mean.len()), (1_000, 60));
         let hour = history.range(&[SeriesKey::Cpu], T, T.saturating_add(3_600_000), 120);
         assert_eq!((hour.step_ms, hour.series[0].mean.len()), (30_000, 120));
         assert_eq!((hour.from, hour.to), (T, T.saturating_add(3_600_000)));
-        // 360 bins in whole bins to a step: two each, the most that stays within the points allowed.
         let many = history.range(&[SeriesKey::Cpu], T, T.saturating_add(3_600_000), 100_000);
-        assert_eq!((many.step_ms, many.series[0].mean.len()), (20_000, 180));
-        assert!(many.series[0].mean.len() <= MAX_POINTS);
+        assert_eq!(
+            (many.step_ms, many.series[0].mean.len()),
+            (15_000, MAX_POINTS)
+        );
         let none = history.range(&[SeriesKey::Cpu], T, T.saturating_add(3_600_000), 0);
         assert_eq!(none.series[0].mean.len(), 1);
     }
@@ -869,8 +839,7 @@ mod tests {
         history.note_drops(T.saturating_add(1000), [(8001, 130), (8002, 50)]);
         history.note_drops(T.saturating_add(2000), [(8001, 130), (8002, 120)]);
         let range = history.range(&[SeriesKey::UdpDrops], T, T.saturating_add(10_000), 1);
-        // A hundred dropped over a ten-second bin, seventy of them in one second.
-        assert_eq!(range.series[0].mean, [Some(10.0)]);
+        assert_eq!(range.series[0].mean, [Some(50.0)]);
         assert_eq!(range.series[0].max, [Some(70.0)]);
     }
 
@@ -908,7 +877,7 @@ mod tests {
     #[test]
     fn test_a_lap_later_replaces_the_row_and_a_lap_earlier_is_turned_away() {
         let mut history = HostHistory::new();
-        let lap = (BINS as u64).saturating_mul(BIN_MILLIS);
+        let lap = (SECONDS as u64).saturating_mul(SECOND_MILLIS);
         level(&mut history, T, 0.3);
         level(&mut history, T.saturating_add(lap), 0.8);
         assert_eq!(cpu(&history, T, T.saturating_add(10_000), 1).0, [None]);
@@ -992,7 +961,7 @@ mod tests {
             1,
         );
         let means: Vec<_> = range.series.iter().map(|series| series.mean[0]).collect();
-        assert_eq!(means, [Some(0.38), Some(600.0), Some(2.0)]);
+        assert_eq!(means, [Some(0.38), Some(600.0), Some(20.0)]);
         let tps = history.range(
             &[SeriesKey::Tps, SeriesKey::FailedTps],
             T,
@@ -1028,27 +997,67 @@ mod tests {
         let range = history.range(&[SeriesKey::Cpu], T, T.saturating_add(70_000), 3);
         assert_eq!(
             (range.from, range.to, range.step_ms),
-            (T, T.saturating_add(70_000), 30_000)
+            (T, T.saturating_add(70_000), 24_000)
         );
-        // Three bins, three bins, then the one left; nothing from past the window.
         assert_eq!(range.series[0].mean, [Some(0.5), Some(0.5), Some(0.5)]);
         let unaligned = history.range(
             &[SeriesKey::Cpu],
-            T.saturating_add(4000),
-            T.saturating_add(16_000),
+            T.saturating_add(4500),
+            T.saturating_add(16_200),
             9,
         );
         assert_eq!(
             (unaligned.from, unaligned.to),
-            (T, T.saturating_add(20_000))
+            (T.saturating_add(4000), T.saturating_add(17_000))
         );
-        assert_eq!(unaligned.series[0].mean.len(), 2);
+        // Thirteen seconds, two to a step and one left over.
+        assert_eq!(unaligned.series[0].mean.len(), 7);
+    }
+
+    #[test]
+    fn test_steps_of_a_second_give_each_reading_and_leave_a_missed_second_empty() {
+        let mut history = HostHistory::new();
+        // The readings drift past the second, so one second in a few hundred gets none.
+        for (at, busy) in [(997, 0.1), (2000, 0.2), (3003, 0.3)] {
+            level(&mut history, T.saturating_add(at), busy);
+        }
+        let (mean, max) = cpu(&history, T, T.saturating_add(4000), 240);
+        assert_eq!(mean, [Some(0.1), None, Some(0.2), Some(0.3)]);
+        assert_eq!(max, mean);
+    }
+
+    #[test]
+    fn test_two_readings_in_one_second_leave_the_higher() {
+        let mut history = HostHistory::new();
+        level(&mut history, T, 0.7);
+        level(&mut history, T.saturating_add(999), 0.2);
+        let (mean, max) = cpu(&history, T, T.saturating_add(1000), 1);
+        assert_eq!((mean, max), (vec![Some(0.7)], vec![Some(0.7)]));
+    }
+
+    #[test]
+    fn test_a_step_reads_across_the_end_of_the_ring() {
+        let mut history = HostHistory::new();
+        let ring = (SECONDS as u64).saturating_mul(SECOND_MILLIS);
+        let start = T.div_ceil(ring).saturating_mul(ring);
+        assert_eq!(HostHistory::place(HostHistory::second(start)), 0);
+        for (before, busy) in [(2000, 0.1), (1000, 0.2)] {
+            level(&mut history, start.saturating_sub(before), busy);
+        }
+        level(&mut history, start, 0.9);
+        let from = start.saturating_sub(2000);
+        let to = start.saturating_add(1000);
+        assert_eq!(cpu(&history, from, to, 1).1, [Some(0.9)]);
+        assert_eq!(
+            cpu(&history, from, to, 3).0,
+            [Some(0.1), Some(0.2), Some(0.9)]
+        );
     }
 
     #[test]
     fn test_a_window_longer_than_two_days_keeps_its_newest_end() {
         let history = HostHistory::new();
-        let two_days = (BINS as u64).saturating_mul(BIN_MILLIS);
+        let two_days = (SECONDS as u64).saturating_mul(SECOND_MILLIS);
         let range = history.range(
             &[SeriesKey::Cpu],
             T.saturating_sub(two_days.saturating_mul(2)),
@@ -1063,7 +1072,7 @@ mod tests {
     #[test]
     fn test_a_row_more_than_two_days_behind_the_newest_no_longer_answers() {
         let mut history = HostHistory::new();
-        let two_days = (BINS as u64).saturating_mul(BIN_MILLIS);
+        let two_days = (SECONDS as u64).saturating_mul(SECOND_MILLIS);
         level(&mut history, T, 0.3);
         // A place of its own, so the old row is still there.
         let later = T.saturating_add(two_days).saturating_add(50_000);
@@ -1076,7 +1085,7 @@ mod tests {
 
     #[test]
     fn test_a_merge_keeps_the_newer_lap_of_a_place_whichever_side_holds_it() {
-        let two_days = (BINS as u64).saturating_mul(BIN_MILLIS);
+        let two_days = (SECONDS as u64).saturating_mul(SECOND_MILLIS);
         let later = T.saturating_add(two_days);
 
         let mut live = HostHistory::new();
@@ -1107,8 +1116,29 @@ mod tests {
         history.note_drops(T, [(8001, 0)]);
         history.note_drops(T.saturating_add(4000), [(8001, 1200)]);
         let range = history.range(&[SeriesKey::UdpDrops], T, T.saturating_add(10_000), 1);
-        assert_eq!(range.series[0].mean, [Some(120.0)]);
+        assert_eq!(range.series[0].mean, [Some(300.0)]);
         assert_eq!(range.series[0].max, [Some(300.0)]);
+        // A reading four seconds late speaks for each of them; one a few milliseconds late does not.
+        history.note_drops(T.saturating_add(5003), [(8001, 1200)]);
+        history.note_drops(T.saturating_add(6006), [(8001, 1300)]);
+        let seconds = history.range(&[SeriesKey::UdpDrops], T, T.saturating_add(7000), 7);
+        let held: Vec<_> = seconds.series[0]
+            .mean
+            .iter()
+            .map(|rate| rate.map(f32::round))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                None,
+                Some(300.0),
+                Some(300.0),
+                Some(300.0),
+                Some(300.0),
+                Some(0.0),
+                Some(100.0)
+            ]
+        );
     }
 
     fn levels(slot_time: Option<u64>, behind: Option<u64>) -> Levels {
@@ -1133,7 +1163,7 @@ mod tests {
             SeriesKey::FinalityFromLeader,
             SeriesKey::BehindCluster,
         ];
-        let range = history.range(&keys, T, T.saturating_add(BIN_MILLIS), 1);
+        let range = history.range(&keys, T, T.saturating_add(10_000), 1);
         let mean: Vec<_> = range.series.iter().map(|series| series.mean[0]).collect();
         let max: Vec<_> = range.series.iter().map(|series| series.max[0]).collect();
         assert_eq!(mean, [Some(250.0), Some(130_000.0), Some(2.0)]);
@@ -1146,7 +1176,7 @@ mod tests {
         history.set_levels(levels(None, Some(0)));
         level(&mut history, T, 0.5);
         let keys = [SeriesKey::SlotTime, SeriesKey::BehindCluster];
-        let range = history.range(&keys, T, T.saturating_add(BIN_MILLIS), 1);
+        let range = history.range(&keys, T, T.saturating_add(10_000), 1);
         assert_eq!(range.series[0].mean, [None]);
         assert_eq!(range.series[1].mean, [Some(0.0)]);
     }
@@ -1162,12 +1192,13 @@ mod tests {
         );
     }
 
+    /// The mean of each ten seconds from `from`.
     fn recorded_drops(history: &HostHistory, from: u64, bins: u64) -> Vec<Option<f32>> {
         history
             .range(
                 &[SeriesKey::UdpDrops],
                 from,
-                from.saturating_add(bins.saturating_mul(BIN_MILLIS)),
+                from.saturating_add(bins.saturating_mul(10_000)),
                 bins as usize,
             )
             .series
@@ -1185,10 +1216,24 @@ mod tests {
         history.note_recorded_drops(T.saturating_add(40_000), vec![(8001, 600)], false);
         assert_eq!(
             recorded_drops(&history, T, 5),
-            [None, Some(0.0), Some(0.0), Some(0.0), Some(50.0)]
+            [Some(0.0), Some(0.0), Some(0.0), Some(0.0), Some(500.0)]
         );
         let peak = history.range(&[SeriesKey::UdpDrops], T, T.saturating_add(50_000), 1);
         assert_eq!(peak.series[0].max, [Some(500.0)]);
+    }
+
+    #[test]
+    fn test_recorded_lines_a_reading_apart_have_no_quiet_between_them() {
+        let mut history = HostHistory::new();
+        for (at, total) in [(0, 100), (1003, 130), (3009, 170)] {
+            history.note_recorded_drops(T.saturating_add(at), vec![(8001, total)], false);
+        }
+        let seconds = history.range(&[SeriesKey::UdpDrops], T, T.saturating_add(4000), 4);
+        // One reading between the last two found nothing new.
+        assert_eq!(
+            seconds.series[0].mean,
+            [None, Some(30.0), Some(0.0), Some(40.0)]
+        );
     }
 
     #[test]
@@ -1201,7 +1246,7 @@ mod tests {
         history.note_recorded_drops(T.saturating_add(31_000), vec![(8001, 130)], false);
         assert_eq!(
             recorded_drops(&history, T, 4),
-            [None, Some(0.0), Some(0.0), Some(3.0)]
+            [Some(0.0), Some(0.0), Some(0.0), Some(15.0)]
         );
     }
 
@@ -1219,7 +1264,7 @@ mod tests {
             vec![(8001, 5_000_060)],
             false,
         );
-        assert_eq!(recorded_drops(&history, T, 2), [None, Some(1.0)]);
+        assert_eq!(recorded_drops(&history, T, 2), [None, Some(10.0)]);
     }
 
     #[test]
@@ -1232,13 +1277,13 @@ mod tests {
         history.note_recorded_drops(T.saturating_add(41_000), vec![(8001, 20)], false);
         assert_eq!(
             recorded_drops(&history, T, 5),
-            [None, None, None, None, Some(2.0)]
+            [None, None, None, None, Some(20.0)]
         );
     }
 
     #[test]
     fn test_a_merge_leaves_out_what_a_clock_running_ahead_stamped() {
-        let two_days = (BINS as u64).saturating_mul(BIN_MILLIS);
+        let two_days = (SECONDS as u64).saturating_mul(SECOND_MILLIS);
         let mut read_back = HostHistory::new();
         level(&mut read_back, T, 0.4);
         // Six days on, in a place of its own.

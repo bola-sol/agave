@@ -24,7 +24,7 @@ export interface SlotSeries extends Named {
   read: (row: WireRow) => number | null;
 }
 
-/** A reading of the machine, kept by the server in ten-second bins. */
+/** A reading of the machine, kept by the server for each second. */
 export interface HostSeries extends Named {
   source: "host";
   /** Turns the server's figure into the unit shown. */
@@ -705,7 +705,7 @@ export function onWholeSpans(bins: Bins): Bins | null {
   };
 }
 
-/** The span of one bin of host readings on the server, which a window is lined up to. */
+/** What a window of host readings is lined up to. */
 export const HOST_STEP_MILLIS = 10_000;
 
 /** One host series of a reply as a chart's readings, or null when the window holds none. The line
