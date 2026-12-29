@@ -1,6 +1,6 @@
 
 import { sol } from "./format";
-import type { VoteCost } from "./types";
+import type { Admission, VoteCost } from "./types";
 
 export interface BalanceWarning {
   tone: "warn" | "bad";
@@ -38,22 +38,38 @@ export function voteWarning(balance: number | undefined, cost: VoteCost | undefi
 export interface VoteRunway {
   ticket: number;
   pending: number;
-  /** Whole epochs after this one with a seat: the next, already paid, and one per ticket the balance holds. */
+  /** Epochs with a seat, their ticket burned: at most this one and the next. Null before the seats are known. */
+  admitted: number[] | null;
+  /** Epochs after the next that the balance covers, one ticket each. */
   epochs: number;
-  lastEpoch: number;
+  /** The first and last of them; null when it covers none. */
+  covers: [first: number, last: number] | null;
 }
 
 /** Each turn the account must hold rent, the ticket and its delegators' pending rewards, then burns the
- *  ticket; the turn into this epoch already paid for the next. */
+ *  ticket for the epoch after the one starting, so the balance pays from two epochs on. */
 export function voteRunway(
   balance: number | undefined,
   cost: VoteCost | undefined,
+  admission: Admission | null | undefined,
   epoch: number | undefined,
 ): VoteRunway | null {
   if (balance === undefined || cost === undefined || cost.kind !== "ticket" || cost.lamports <= 0) return null;
   if (epoch === undefined) return null;
   const rent = cost.minimum - cost.lamports;
-  const tickets = Math.max(0, Math.floor((balance - rent - cost.pending) / cost.lamports));
-  const epochs = tickets + 1;
-  return { ticket: cost.lamports, pending: cost.pending, epochs, lastEpoch: epoch + epochs };
+  const epochs = Math.max(0, Math.floor((balance - rent - cost.pending) / cost.lamports));
+  return {
+    ticket: cost.lamports,
+    pending: cost.pending,
+    admitted: admission ? admittedEpochs(admission, epoch) : null,
+    epochs,
+    covers: epochs > 0 ? [epoch + 2, epoch + 1 + epochs] : null,
+  };
+}
+
+function admittedEpochs(admission: Admission, epoch: number): number[] {
+  const admitted: number[] = [];
+  if (admission.seat) admitted.push(epoch);
+  if (admission.next_seat) admitted.push(epoch + 1);
+  return admitted;
 }

@@ -33,7 +33,12 @@ export function Header({ page, folds, nav }: { page: Page; folds: boolean; nav: 
   const health = store.get("summary", "health");
   const voting = health === undefined ? undefined : health.vote !== "not_voting";
   const voteBalance = store.get("summary", "vote_balance");
-  const runway = voteRunway(voteBalance, voteCost, store.get("epoch", "new")?.epoch);
+  const runway = voteRunway(
+    voteBalance,
+    voteCost,
+    store.get("summary", "admission"),
+    store.get("epoch", "new")?.epoch,
+  );
   const uptimeNanos = store.get("summary", "uptime_nanos");
   const boot = bootTimes(
     store.get("summary", "startup_progress"),
@@ -307,8 +312,8 @@ function BootRow({ name, sub, children }: { name: string; sub?: boolean; childre
   );
 }
 
-/** The admission ticket burned each epoch and the epochs the vote account's balance keeps a seat, with no
- *  income. */
+/** The admission ticket burned each epoch, the epochs already admitted, and those the vote account's balance
+ *  covers after them with no income. */
 function Runway({ runway }: { runway: VoteRunway }) {
   return (
     <>
@@ -319,14 +324,23 @@ function Runway({ runway }: { runway: VoteRunway }) {
         </BootRow>
       )}
       <span className="boot-rule" />
+      {runway.admitted && (
+        <BootRow name="Admitted epochs">{runway.admitted.map(count).join(", ") || "none"}</BootRow>
+      )}
       <BootRow name="Runway">
-        {count(runway.epochs)} {runway.epochs === 1 ? "epoch" : "epochs"}
+        {count(runway.epochs)} more {runway.epochs === 1 ? "epoch" : "epochs"}
       </BootRow>
-      <BootRow sub name="seated through epoch">
-        {count(runway.lastEpoch)}
-      </BootRow>
+      {runway.covers && (
+        <BootRow sub name="balance covers">
+          {epochRange(runway.covers)}
+        </BootRow>
+      )}
     </>
   );
+}
+
+function epochRange([first, last]: [first: number, last: number]): string {
+  return first === last ? count(first) : `${count(first)} to ${count(last)}`;
 }
 
 /** A warning before alpenglow and a fault after, since no vote counts without one. */
