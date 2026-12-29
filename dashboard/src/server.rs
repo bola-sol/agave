@@ -11,7 +11,7 @@ use {
             DEFLATE_PROTOCOL, Frame, Message, Publisher, Request, coalesce, encode_json_with_id,
             encode_with_id,
         },
-        rewind_log::{Block, RewindLog},
+        rewind_log::{Block, Part, RewindLog},
         search::{SearchParams, future, leader_rows, search, summarize},
         slot_chart::{ChartParams, chart},
         validator_info::ValidatorInfoCache,
@@ -26,6 +26,7 @@ use {
         fmt::Write as _,
         io,
         net::IpAddr,
+        ops::Range,
         sync::{Arc, RwLock, atomic::Ordering},
         time::Instant,
     },
@@ -645,6 +646,8 @@ async fn serve_websocket(
             Some(answer_search(scan, id, params, &handles).await)
         } else if let Some((id, params)) = read_request(&incoming) {
             Some(answer_read(id, params, &handles).await)
+        } else if let Some((id, params)) = jump_request(&incoming) {
+            Some(answer_jump(id, params, &handles).await)
         } else if let Some((id, params)) = chart_request(&incoming) {
             Some(answer_chart(id, params, &handles).await)
         } else {
@@ -896,6 +899,51 @@ async fn answer_read(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct RewindJumpParams {
+    segment: u64,
+    at: u64,
+    part: Part,
+}
+
+/// A request for one part of what shows a recorded moment, with its parameters if they parse.
+fn jump_request(payload: &[u8]) -> Option<(Option<u64>, Option<RewindJumpParams>)> {
+    let request: Request = serde_json::from_slice(payload).ok()?;
+    ((request.topic.as_str(), request.key.as_str()) == ("rewind", "jump"))
+        .then(|| (request.id, serde_json::from_value(request.params).ok()))
+}
+
+/// Behind the same permits as a block, as it decodes up to a segment of them.
+async fn answer_jump(
+    id: Option<u64>,
+    params: Option<RewindJumpParams>,
+    handles: &Handles,
+) -> Message {
+    let Some(params) = params else {
+        return encode_with_id(
+            "rewind",
+            "jump",
+            id,
+            &serde_json::json!({ "error": "jump needs a segment, an at and a part, head or tail" }),
+        );
+    };
+    let Some(log) = handles.rewind.clone() else {
+        return encode_with_id("rewind", "jump", id, &());
+    };
+    let Ok(_permit) = READS.acquire().await else {
+        return encode_with_id("rewind", "jump", id, &());
+    };
+    let json = spawn_blocking(move || {
+        log.jump(params.segment, params.at, params.part)
+            .map(|(blocks, block)| jump_json(&blocks, &block))
+    })
+    .await;
+    match json {
+        Ok(Some(json)) => encode_json_with_id("rewind", "jump", id, &json),
+        _ => encode_with_id("rewind", "jump", id, &()),
+    }
+}
+
 /// A request for the slot history averaged per step, with its parameters if they parse.
 fn chart_request(payload: &[u8]) -> Option<(Option<u64>, Option<ChartParams>)> {
     let request: Request = serde_json::from_slice(payload).ok()?;
@@ -930,13 +978,24 @@ async fn answer_chart(id: Option<u64>, params: Option<ChartParams>, handles: &Ha
     }
 }
 
-/// The recorded envelopes spliced in as they were published, without parsing them again.
 fn block_json(block: &Block) -> String {
+    records_json(&format!(r#""keyframe":{}"#, block.keyframe), block)
+}
+
+fn jump_json(blocks: &Range<usize>, block: &Block) -> String {
+    records_json(
+        &format!(r#""blocks":[{},{}]"#, blocks.start, blocks.end),
+        block,
+    )
+}
+
+/// The recorded envelopes spliced in as they were published, without parsing them again.
+fn records_json(lead: &str, block: &Block) -> String {
     let mut json = String::with_capacity(block.text.len().saturating_add(block.text.len() / 16));
     let _ = write!(
         json,
-        r#"{{"keyframe":{},"first":{},"last":{},"records":["#,
-        block.keyframe, block.first, block.last
+        r#"{{{lead},"first":{},"last":{},"records":["#,
+        block.first, block.last
     );
     let mut first = true;
     for line in block.text.lines() {
@@ -2648,6 +2707,34 @@ mod tests {
             refused.contains("read needs a segment and a block"),
             "{refused}"
         );
+    }
+
+    #[tokio::test]
+    async fn test_a_rewind_jump_names_the_blocks_each_part_stands_for() {
+        let (_dir, handles) = recorded();
+        let ask = |part: &str| {
+            let request = format!(
+                r#"{{"topic":"rewind","key":"jump","id":6,"params":{{"segment":5000,"at":5000,"part":"{part}"}}}}"#
+            );
+            jump_request(request.as_bytes()).unwrap()
+        };
+        let (id, params) = ask("tail");
+        let reply = answer_jump(id, params, &handles).await;
+        let parsed: serde_json::Value = serde_json::from_str(reply.text()).unwrap();
+        assert_eq!(parsed["id"], 6);
+        assert_eq!(parsed["value"]["blocks"], serde_json::json!([0, 2]));
+        let records = parsed["value"]["records"].as_array().unwrap();
+        assert_eq!(records.last().unwrap()[1]["value"], "a b");
+        let (id, params) = ask("head");
+        let reply = answer_jump(id, params, &handles).await;
+        let parsed: serde_json::Value = serde_json::from_str(reply.text()).unwrap();
+        assert_eq!(
+            parsed["value"],
+            serde_json::json!({ "blocks": [0, 0], "first": 5000, "last": 5000, "records": [] })
+        );
+        let (id, params) = ask("middle");
+        let refused = answer_jump(id, params, &handles).await;
+        assert!(refused.contains("a part, head or tail"), "{refused}");
     }
 
     #[test]

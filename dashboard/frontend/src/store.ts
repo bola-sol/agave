@@ -1,7 +1,7 @@
 /** Everything the websocket has told us. Notifications are coalesced to at
  *  most one per `RENDER_INTERVAL_MS`, on an animation frame. */
 
-import type { BlockReply, RangeReply } from "./archive";
+import type { BlockReply, JumpPart, JumpReply, RangeReply } from "./archive";
 import { leaderAt, NO_LEADER, type LeaderRef } from "./schedule";
 import type { SlotRange } from "./slotHistory";
 import type { ServerCondition } from "./scheduleConditions";
@@ -78,6 +78,7 @@ export interface Requests {
   "produced.detail": { params: { first: number; last: number }; reply: ProducedDetail | null };
   "rewind.range": { params: Record<string, never>; reply: RangeReply | null };
   "rewind.read": { params: { segment: number; block: number }; reply: BlockReply | null };
+  "rewind.jump": { params: { segment: number; at: number; part: JumpPart }; reply: JumpReply | null };
 }
 
 /** Slots kept for the strip and the schedule. Matches the server's overview length. */
@@ -447,7 +448,8 @@ export class Store {
     return this.threads;
   }
 
-  /** `at` is when the envelope arrived, which a replay passes from the recording. */
+  /** `at` is when the envelope arrived, which a replay passes from the recording. A key that adds to
+   *  what is held, rather than replacing it, is also listed in `rewind_log.rs`. */
   apply(envelope: Envelope, at = Date.now()): void {
     const { topic, key, value } = envelope;
 

@@ -1,6 +1,7 @@
 /** What the validator recorded to disk, for moments older than the page's own ring. A segment is
- *  fetched a block at a time and replayed into a `Ring` of its own, the same code the live feed
- *  goes through. Times here are this browser's: recorded ones move by the clock offset. */
+ *  replayed into a `Ring` of its own, the same code the live feed goes through: from the last minute
+ *  before the moment wanted, on top of what the validator merged of the rest, then a block at a time.
+ *  Times here are this browser's: recorded ones move by the clock offset. */
 
 import { Ring } from "./ring";
 import { Store } from "./store";
@@ -25,9 +26,22 @@ export interface BlockReply {
   records: [number, Envelope][];
 }
 
+/** A head is everything before a moment's last minute, with what later messages replace left out; a
+ *  tail is that minute whole. */
+export type JumpPart = "head" | "tail";
+
+export interface JumpReply {
+  /** The first block it stands for, and the one after its last. */
+  blocks: [number, number];
+  first: number;
+  last: number;
+  records: [number, Envelope][];
+}
+
 export interface ArchiveRequests {
   range: () => Promise<RangeReply | null>;
   read: (segment: number, block: number) => Promise<BlockReply | null>;
+  jump: (segment: number, at: number, part: JumpPart) => Promise<JumpReply | null>;
 }
 
 /** Recording pauses shorter than this are not drawn as gaps. */
@@ -36,11 +50,19 @@ const GAP_MS = 5_000;
 /** Segments kept loaded: the one shown and the next. */
 const KEPT = 2;
 
+/** A move this little past what is loaded is fetched a block at a time, which keeps what is loaded. */
+const NEAR_MS = 30_000;
+
 /** After a fetch fails on the connection, the wait before asking again. */
 const RETRY_MS = 2_000;
 
-/** What a fetch came to: a block replayed, the segment gone or ended, or the connection failing. */
-type Fetched = "block" | "gone" | "failed";
+/** After a jump fails on the connection, how long blocks are fetched one at a time instead: a slow link
+ *  carries those where a jump's two long answers run past the silence it is dropped for. */
+const JUMP_RETRY_MS = 5 * 60_000;
+
+/** What a fetch came to: blocks replayed, none for a jump the validator could not answer, the segment
+ *  gone or ended, or the connection failing. */
+type Fetched = "block" | "none" | "gone" | "failed";
 
 interface Loaded {
   segment: RecordedSegment;
@@ -48,6 +70,9 @@ interface Loaded {
   scratch: Store;
   /** The next block to fetch. */
   next: number;
+  /** The earliest moment its ring can show, or was opened to show while `until` is null; no limit
+   *  where it begins with the segment. */
+  from: number;
   /** The newest moment replayed so far, in this browser's time; null before the first block. */
   until: number | null;
   offset: number;
@@ -61,6 +86,8 @@ export class Archive {
   private loaded = new Map<number, Loaded>();
   private uses = 0;
   private retryAt = 0;
+  private jumpAt = 0;
+  private jumping: Promise<Fetched> | null = null;
   private listeners = new Set<() => void>();
 
   constructor(
@@ -136,7 +163,7 @@ export class Archive {
   ringAt(at: number): Ring | null {
     const segment = this.segmentAt(at);
     const held = segment ? this.loaded.get(segment.start) : undefined;
-    if (!held || held.until === null) return null;
+    if (!held || held.until === null || at < held.from) return null;
     // Past the last block fetched only once every block is, when its state holds to the end.
     if (at > held.until && held.next < held.segment.blocks) return null;
     this.uses += 1;
@@ -144,13 +171,18 @@ export class Archive {
     return held.ring;
   }
 
-  /** Loads the segment holding `at` through `at`; resolves true once `ringAt(at)` answers.
+  /** Loads the segment holding `at` from `from` through `at`; resolves true once `ringAt(at)` answers.
    *  Stops at the next block once it is no longer `wanted`. */
-  async ensure(at: number, wanted: () => boolean = () => true): Promise<boolean> {
+  async ensure(at: number, wanted: () => boolean = () => true, from = at): Promise<boolean> {
     if (!this.canFetch()) return false;
+    // One jump at a time, so of several moves made during one only the last is asked for.
+    while (this.jumping) {
+      await this.jumping;
+      if (!wanted() || !this.canFetch()) return false;
+    }
     const segment = this.segmentAt(at);
     if (!segment) return false;
-    const held = this.hold(segment);
+    const held = this.hold(segment, from > segment.start + this.offset() ? from : Number.NEGATIVE_INFINITY);
     while (held.until === null || at > held.until) {
       if (held.next >= held.segment.blocks) break;
       held.loading ??= this.fetchNext(held).finally(() => {
@@ -183,13 +215,17 @@ export class Archive {
     return false;
   }
 
-  private hold(segment: RecordedSegment): Loaded {
+  /** What is loaded of `segment` where it holds `from` or comes near it, else a new load from there. */
+  private hold(segment: RecordedSegment, from: number): Loaded {
     const found = this.loaded.get(segment.start);
     this.uses += 1;
-    if (found) {
+    const jumps = Date.now() >= this.jumpAt;
+    const reached = found ? (found.until ?? segment.start + found.offset) : 0;
+    if (found && found.from <= from && (from <= reached + NEAR_MS || !jumps)) {
       found.usedAt = this.uses;
       return found;
     }
+    this.loaded.delete(segment.start);
     while (this.loaded.size >= KEPT) {
       let oldest: Loaded | null = null;
       for (const held of this.loaded.values()) if (!oldest || held.usedAt < oldest.usedAt) oldest = held;
@@ -201,13 +237,58 @@ export class Archive {
       ring: new Ring(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY),
       scratch: new Store(),
       next: 0,
+      from: jumps ? from : Number.NEGATIVE_INFINITY,
       until: null,
       offset: this.offset(),
       loading: null,
       usedAt: this.uses,
     };
     this.loaded.set(segment.start, held);
+    if (Number.isFinite(held.from)) {
+      this.jumping = this.jump(held).finally(() => {
+        held.loading = null;
+        this.jumping = null;
+      });
+      held.loading = this.jumping;
+    }
     return held;
+  }
+
+  /** Starts a load at `held.from`. Without both parts, fitting, it is left to begin at the first block. */
+  private async jump(held: Loaded): Promise<Fetched> {
+    const at = Math.floor(held.from - held.offset);
+    const ask = (part: JumpPart): Promise<JumpReply | null> => this.requests.jump(held.segment.start, at, part);
+    let parts: [JumpReply | null, JumpReply | null];
+    try {
+      parts = await Promise.all([ask("head"), ask("tail")]);
+    } catch {
+      if (this.loaded.get(held.segment.start) === held) this.loaded.delete(held.segment.start);
+      this.retryAt = Date.now() + RETRY_MS;
+      this.jumpAt = Date.now() + JUMP_RETRY_MS;
+      return "failed";
+    }
+    if (this.loaded.get(held.segment.start) !== held) return "none";
+    const [head, tail] = parts;
+    // A segment still being written can gain a block between the two answers.
+    if (!Array.isArray(head?.records) || !Array.isArray(tail?.records) || head.blocks[1] !== tail.blocks[0]) {
+      held.from = Number.NEGATIVE_INFINITY;
+      return "none";
+    }
+    for (const [time, envelope] of head.records) held.scratch.apply(envelope, time + held.offset);
+    this.replay(held, tail.records);
+    held.from = tail.first + held.offset;
+    held.next = tail.blocks[1];
+    held.until = tail.last + held.offset;
+    this.notify();
+    return "block";
+  }
+
+  private replay(held: Loaded, records: readonly [number, Envelope][]): void {
+    for (const [time, envelope] of records) {
+      const moment = time + held.offset;
+      held.ring.record(envelope, moment, 0, held.scratch);
+      held.scratch.apply(envelope, moment);
+    }
   }
 
   private async fetchNext(held: Loaded): Promise<Fetched> {
@@ -231,11 +312,7 @@ export class Archive {
       this.notify();
       return "gone";
     }
-    for (const [at, envelope] of reply.records) {
-      const moment = at + held.offset;
-      held.ring.record(envelope, moment, 0, held.scratch);
-      held.scratch.apply(envelope, moment);
-    }
+    this.replay(held, reply.records);
     held.next += 1;
     held.until = reply.last + held.offset;
     this.notify();

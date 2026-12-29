@@ -19,7 +19,8 @@ use {
     tokio::sync::broadcast,
 };
 
-/// A ceiling the size tests hold server messages under; soketto limits only what it receives.
+/// A ceiling the size tests hold server messages under, bar `rewind.jump`'s two parts; soketto limits
+/// only what it receives.
 pub const MAX_MESSAGE: usize = 1024 * 1024;
 
 const BROADCAST_CAPACITY: usize = 8192;

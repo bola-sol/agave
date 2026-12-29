@@ -1,6 +1,6 @@
 /** A fake recording for the archive and rewind tests. */
 
-import type { ArchiveRequests, BlockReply } from "./archive";
+import type { ArchiveRequests, BlockReply, JumpReply } from "./archive";
 import type { Envelope, SlotEntry } from "./types";
 
 export function slot(number: number): Envelope {
@@ -21,8 +21,12 @@ export function slot(number: number): Envelope {
 
 export const value = (key: string, held: unknown): Envelope => ({ topic: "summary", key, value: held }) as Envelope;
 
-/** A recording on the validator: each segment its blocks, served as `rewind.range` and `rewind.read`. */
-export function recording(segments: { start: number; blocks: BlockReply[] }[]): ArchiveRequests & { reads: string[] } {
+/** Blocks before the one jumped to that come whole, as `WHOLE_BEFORE` in `rewind_log.rs`. */
+const WHOLE_BEFORE = 3;
+
+/** A recording on the validator: each segment its blocks, served as `rewind.range`, `rewind.read` and
+ *  `rewind.jump`, whose heads come unmerged. Without `jumps`, a jump is not answered. */
+export function recording(segments: { start: number; blocks: BlockReply[] }[], { jumps = true } = {}): ArchiveRequests & { reads: string[] } {
   const reads: string[] = [];
   return {
     reads,
@@ -34,6 +38,23 @@ export function recording(segments: { start: number; blocks: BlockReply[] }[]): 
     read: (segment, block) => {
       reads.push(`${segment}:${block}`);
       return Promise.resolve(segments.find((held) => held.start === segment)?.blocks[block] ?? null);
+    },
+    jump: (segment, at, part) => {
+      if (!jumps) return Promise.resolve(null);
+      reads.push(`${segment}:${part}@${at}`);
+      const blocks = segments.find((held) => held.start === segment)?.blocks ?? [];
+      const until = blocks.filter(({ first }) => first <= at).length;
+      if (until === 0) return Promise.resolve(null);
+      const whole = Math.max(0, until - 1 - WHOLE_BEFORE);
+      const [from, to] = part === "head" ? [0, whole] : [whole, until];
+      const sent = blocks.slice(from, to);
+      const reply: JumpReply = {
+        blocks: [from, to],
+        first: sent[0]?.first ?? segment,
+        last: sent.at(-1)?.last ?? segment,
+        records: sent.flatMap(({ records }) => records),
+      };
+      return Promise.resolve(reply);
     },
   };
 }
