@@ -326,7 +326,7 @@ export const ExpandPanel = memo(function ExpandPanel({
             )}
             <p className="expand-note">
               {run ? "A bar a slot, each turn banded. Red: skipped." : "Line: average. Shade: highest."}
-              {run ? panel.closeNote && ` ${panel.closeNote}` : panel.note && ` ${panel.note}`}
+              {run ? closeNotes(panel, drawn.tracks, run).map((note) => ` ${note}`) : panel.note && ` ${panel.note}`}
               {beginsText("Per-second readings", drawn.host, drawn)}
               {beginsText("Blocks held", drawn.slots, drawn)}
             </p>
@@ -344,6 +344,12 @@ const SAME_PRESS_MS = 50;
  *  the block after it. */
 function timeOfPick(run: SlotRun | null, { time, slot }: Pick): number {
   return (slot !== undefined && run?.starts.slice(0, -1)[slot - run.first]) || time;
+}
+
+/** What is said of the figures drawn a bar a slot. */
+function closeNotes({ host, closeNote }: Panel, tracks: Drawn["tracks"], run: SlotRun): string[] {
+  const notes = host.map((figure, index) => (tracks[index]?.edges === run.starts ? figure.closeNote : undefined));
+  return [...notes, closeNote].filter((note) => note !== undefined);
 }
 
 /** The lowest and highest slot an answer names, once it is for `view` and not the one before. */

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   hostRequests,
-  hostTrack,
   isDue,
   runOf,
+  sharedTrack,
   sized,
   slotKeys,
   slotTrack,
@@ -87,7 +87,7 @@ async function readPanel(live: Store, panel: Panel, reading: Reading): Promise<D
     ).then(joined),
     answered(
       live.request("slot.chart", {
-        series: slotKeys(panel),
+        series: slotKeys(panel, each > 0),
         before: tip + 1,
         from,
         to,
@@ -107,7 +107,7 @@ async function readPanel(live: Store, panel: Panel, reading: Reading): Promise<D
     axis: run?.starts ?? [from, to],
     run,
     tracks: [
-      ...panel.host.map((figure) => (isAnswer(host) ? hostTrack(host, figure) : null)),
+      ...panel.host.map((figure) => sharedTrack(isAnswer(host) ? host : null, isAnswer(slots) ? slots : null, figure, run)),
       ...panel.slots.map((figure) => (isAnswer(slots) ? slotTrack(slots, figure, run) : null)),
     ],
     host,
@@ -206,8 +206,9 @@ export function useExpanded(panel: Panel, window: ChartWindow, zoomed: boolean):
 
 /** How long a wheel, a drag or a key rests before what it left in view is read. */
 const REST_MS = 250;
-/** How long after a view ending now its newest slots are read once more, decided by then. */
-const SETTLE_MS = 5_000;
+/** How long after a view ending now its newest slots are read again: decided by the first, and with
+ *  their finality, which votor reports ten seconds at a time, by the second. */
+const SETTLE_MS = [5_000, 20_000];
 const MOST_POINTS = 240;
 /** The least room a slot of its own takes, in pixels. */
 const SLOT_PX = 3.4;
@@ -258,8 +259,11 @@ export function useClose(panel: Panel, view: Span | null, width: () => number): 
       return;
     }
     const timers = [setTimeout(() => void read(), REST_MS)];
-    if (rewind.getState().live && Date.now() - (live.getClockOffset() ?? 0) - view.to < SETTLE_MS) {
-      timers.push(setTimeout(() => void read(), REST_MS + SETTLE_MS));
+    if (rewind.getState().live) {
+      const age = Date.now() - (live.getClockOffset() ?? 0) - view.to;
+      for (const settle of SETTLE_MS) {
+        if (age < settle) timers.push(setTimeout(() => void read(), REST_MS + settle));
+      }
     }
     return () => timers.forEach(clearTimeout);
   }, [live, rewind, view, read]);

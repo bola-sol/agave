@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aimedAt, EXPANDABLE, hostRequests, hostTrack, isDue, keyedTo, labelledShares, panelOf, PANELS, placed, reach, reachOfBars, reachOfLine, runOf, shareText, sized, skippedText, slotKeys, slotsWithin, slotTrack, spanAt, stepAt, steppedTo, valueText, type Track } from "./expand";
+import { aimedAt, EXPANDABLE, hostRequests, hostTrack, isDue, keyedTo, labelledShares, panelOf, PANELS, placed, reach, reachOfBars, reachOfLine, runOf, sharedTrack, shareText, sized, skippedText, slotKeys, slotsWithin, slotTrack, spanAt, stepAt, steppedTo, valueText, type Track } from "./expand";
 import type { HostRange, SlotChart } from "./types";
 
 const MOST_POINTS = 240;
@@ -67,22 +67,24 @@ describe("panelOf", () => {
   it("asks for five block figures at most, each once and the ranking one first", () => {
     for (const name of EXPANDABLE) {
       const panel = panelOf(name, true);
-      const keys = slotKeys(panel);
+      const keys = slotKeys(panel, true);
       expect(keys.length).toBeLessThanOrEqual(5);
       expect(new Set(keys).size).toBe(keys.length);
       if (panel.ranked) expect(keys[0]).toBe(panel.ranked.figures[0].key);
     }
-    expect(slotKeys(panelOf("transactions", true))).toEqual(["transactions", "failed", "fees", "tips", "compute"]);
+    expect(slotKeys(panelOf("transactions", true), true)).toEqual(["transactions", "failed", "fees", "tips", "compute"]);
   });
 
   it("asks for the skips first, which pick each step's slot", () => {
-    expect(slotKeys(panelOf("slots", true))).toEqual(["skipped", "repaired"]);
+    const slots = panelOf("slots", true);
+    expect(slotKeys(slots, false)).toEqual(["skipped", "repaired", "slot_time"]);
+    expect(slotKeys(slots, true)).toEqual(["skipped", "repaired", "slot_time", "finality_from_leader"]);
     expect(hostRequests(PANELS.slots.host)).toEqual([["slot_time", "finality_from_leader", "behind_cluster"]]);
   });
 
   it("leaves tips out where the validator does not know the tip accounts", () => {
     const panel = panelOf("transactions", false);
-    expect(slotKeys(panel)).toEqual(["transactions", "failed", "fees", "compute"]);
+    expect(slotKeys(panel, false)).toEqual(["transactions", "failed", "fees", "compute"]);
     expect(panel.slots.map(({ key }) => key)).toEqual(["compute", "fees"]);
     // The same object each time, as another one reads the history again.
     expect(panelOf("transactions", false)).toBe(panel);
@@ -254,6 +256,39 @@ describe("steppedTo", () => {
     expect(steppedTo(edges, 450, 1)).toBe(550);
     expect(steppedTo(edges, 50, -1)).toBe(-50);
     expect(steppedTo(edges, 900, -1)).toBe(800);
+  });
+});
+
+describe("sharedTrack", () => {
+  const [slotTime, finality] = PANELS.slots.host;
+  const minute: HostRange = {
+    ...range,
+    series: [slotTime, finality].map(({ key }) => ({ key, mean: [2_000_000, null, null], max: [2_000_000, null, null] })),
+  };
+  const blocks = (keys: string[]): SlotChart => ({
+    ...oneByOne,
+    series: keys.map((key) => ({ ...chart.series[0], key })),
+    each: { ...oneByOne.each!, values: keys.map(() => [9_000_000, 8_000_000, null, 32_000_000, null, 1_000_000]) },
+  });
+  const both = blocks([slotTime.key, finality.key]);
+  const run = runOf(both);
+
+  it("reads slot time from the blocks at any zoom, and finality only once each has a bar", () => {
+    expect(sharedTrack(minute, both, slotTime, null)).toEqual(slotTrack(both, slotTime));
+    expect(sharedTrack(minute, both, finality, null)).toEqual(hostTrack(minute, finality));
+    expect(sharedTrack(minute, both, slotTime, run)?.mean).toEqual([9, 8, null, 32, null, 1]);
+    expect(sharedTrack(minute, both, finality, run)?.edges).toBe(run?.starts);
+  });
+
+  it("falls back to the machine's where the blocks lack it, or are not in yet", () => {
+    const none = blocks([]);
+    expect(sharedTrack(minute, none, finality, run)).toEqual(hostTrack(minute, finality));
+    expect(sharedTrack(minute, null, slotTime, null)).toEqual(hostTrack(minute, slotTime));
+    expect(sharedTrack(null, null, slotTime, null)).toBeNull();
+  });
+
+  it("never reads a figure of the machine's alone from the blocks", () => {
+    expect(sharedTrack(range, both, netIn, run)).toEqual(hostTrack(range, netIn));
   });
 });
 
