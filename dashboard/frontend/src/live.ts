@@ -11,6 +11,10 @@ const MOST_SLOTS = 240;
 export const SLOT_PX = 3.4;
 export const TURN = 4;
 
+/** How far behind the page the charts that go by the second end, in seconds, so that each is read and
+ *  its blocks are in before it shows. */
+export const BEHIND_STEPS = 3;
+
 /** How many slots a chart `width` pixels wide shows, in whole turns. */
 export function slotsAcross(width: number): number {
   const fit = width > 0 ? Math.min(MOST_SLOTS, width / SLOT_PX) : MOST_SLOTS;

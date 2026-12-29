@@ -90,7 +90,7 @@ export function useSlowly(drawn: Drawn | null, held: boolean): Drawn | null {
   return slow !== null && slow.figures === drawn?.figures ? slow : drawn;
 }
 
-/** How fast the charts close on where they stand, and when they are as good as there, in cells. */
+/** How fast the charts close on where they belong, and when they are as good as there, in cells. */
 const EASE_MS = 260;
 const THERE = 0.02;
 
@@ -102,11 +102,12 @@ export interface Roll {
 }
 
 /** Slides every `.expand-roll` in `charts` left into place as `edge`, the count of cells to the end of
- *  what is drawn, moves on. While `still` they stay where they were, but for the `pulled` cells they
- *  are dragged back by. A move of over `margin` cells is not slid over. */
+ *  what is drawn, moves on, or with the clock to the cell `endsAt` gives. While `still` they stay where
+ *  they were, but for the `pulled` cells they are dragged back by. */
 export function useRoll(
   charts: HTMLElement | null,
   edge: number | null,
+  endsAt: (() => number) | null,
   shown: number,
   margin: number,
   still: boolean,
@@ -129,13 +130,23 @@ export function useRoll(
       const x = shown > 0 ? (by.current / shown) * PLOT_WIDTH : 0;
       charts?.querySelectorAll(".expand-roll").forEach((group) => group.setAttribute("transform", `translate(${x.toFixed(2)} 0)`));
     };
-    const slideFrom = (cells: number): number => (calm || cells < 0 || cells > margin ? 0 : cells);
+    /** How far right of the end of what is drawn they belong; null while that is of another stretch. */
+    const belongs = (): number | null => {
+      if (edge === null || endsAt === null) return 0;
+      const cells = edge - endsAt();
+      return cells > margin ? null : Math.max(0, cells);
+    };
+    /** `cells` from the end, or straight to where they belong: at first, from too far, or by the slot
+     *  while `calm`. */
+    const slideFrom = (cells: number): number =>
+      (calm && endsAt === null) || was.current === null || cells < 0 || cells > margin ? (belongs() ?? 0) : cells;
     if (edge === null) {
       stopped.current = null;
       left.current = null;
       by.current = 0;
     } else if (still) {
-      stopped.current ??= edge - Math.round(slideFrom(by.current + edge - (was.current ?? edge)));
+      const short = slideFrom(by.current + edge - (was.current ?? edge));
+      stopped.current ??= edge - (endsAt === null ? Math.round(short) : short);
       left.current = stopped.current - pulled;
       by.current = 0;
     } else {
@@ -147,17 +158,23 @@ export function useRoll(
     setStop(stopped.current);
     place();
     cancelAnimationFrame(frame.current);
-    if (by.current === 0) return;
+    if (edge === null || still || (endsAt === null && by.current === 0)) return;
     let at = performance.now();
+    let off = by.current - (belongs() ?? by.current);
     const step = (now: number): void => {
-      by.current *= Math.exp(-Math.max(0, now - at) / EASE_MS);
+      const cells = belongs();
+      off *= Math.exp(-Math.max(0, now - at) / EASE_MS);
       at = now;
-      if (by.current < THERE) by.current = 0;
-      place();
-      if (by.current > 0) frame.current = requestAnimationFrame(step);
+      if (Math.abs(off) < THERE) off = 0;
+      // The page has moved elsewhere, and they wait for what is drawn there.
+      if (cells !== null) {
+        by.current = Math.max(0, cells + off);
+        place();
+      }
+      if (endsAt !== null || off !== 0) frame.current = requestAnimationFrame(step);
     };
     frame.current = requestAnimationFrame(step);
-  }, [charts, edge, shown, margin, still, pulled, calm]);
+  }, [charts, edge, endsAt, shown, margin, still, pulled, calm]);
 
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
