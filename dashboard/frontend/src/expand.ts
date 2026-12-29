@@ -35,6 +35,11 @@ export interface Figure {
   sol?: boolean;
   /** Nought in most steps, so drawn as bars. */
   bars?: boolean;
+  /** For one of the machine's that each block has too, by the same name: read from the blocks at any
+   *  zoom, or only once each slot is drawn by itself. The machine's stands in where they lack it. */
+  blocks?: "always" | "close";
+  /** Said under the charts once it is drawn a bar a slot. */
+  closeNote?: string;
   /** Its heading in the list of blocks, where the label alone would lack its unit. */
   column?: string;
   /** What follows the figure where its unit is not beside it. */
@@ -150,8 +155,24 @@ export const PANELS: Record<Expandable, Panel> = {
     windows: [HOUR_WINDOW, SIX_HOURS, EPOCH],
     opens: EPOCH,
     host: [
-      { key: "slot_time", label: "Slot time", unit: "ms a slot", scale: 1 / 1_000_000, tone: "good" },
-      { key: "finality_from_leader", label: "Leader to finalized here", unit: "ms", scale: 1 / 1_000, tone: "sky" },
+      {
+        key: "slot_time",
+        label: "Slot time",
+        unit: "ms a slot",
+        scale: 1 / 1_000_000,
+        tone: "good",
+        blocks: "always",
+        closeNote: "Slot time: averaged over skips.",
+      },
+      {
+        key: "finality_from_leader",
+        label: "Leader to finalized here",
+        unit: "ms",
+        scale: 1 / 1_000,
+        tone: "sky",
+        blocks: "close",
+        closeNote: "Finalized: a turn's first slot only.",
+      },
       { key: "behind_cluster", label: "Behind the cluster", unit: "blocks", scale: 1, tone: "lavender" },
     ],
     slots: [
@@ -161,6 +182,7 @@ export const PANELS: Record<Expandable, Panel> = {
     ranked: null,
     here: "skipped here: ",
     skips: true,
+    note: "Finalized: the last minute's median.",
   },
   replay: {
     title: "Replay over time",
@@ -242,10 +264,12 @@ export function panelOf(key: Expandable, hasTips: boolean): Panel {
   return key === "transactions" && !hasTips ? UNTIPPED : PANELS[key];
 }
 
-/** What `slot.chart` is asked for: the ranking figure first, then every other one shown, each once. */
-export function slotKeys({ ranked, slots }: Panel): string[] {
+/** What `slot.chart` is asked for: the ranking figure first, then every other one shown, each once.
+ *  `close` where the slots may come one by one. */
+export function slotKeys({ ranked, slots, host }: Panel, close: boolean): string[] {
   const listed = ranked?.figures ?? [];
-  return [...new Set([...listed, ...slots].map(({ key }) => key))];
+  const shared = host.filter(({ blocks }) => blocks === "always" || (close && blocks === "close"));
+  return [...new Set([...listed, ...slots, ...shared].map(({ key }) => key))];
 }
 
 /** Which slots of a turn were skipped, in words. */
@@ -400,6 +424,12 @@ export function hostTrack(range: HostRange, figure: Figure): Track | null {
     average: real.reduce((sum, value) => sum + value, 0) / real.length,
     peak,
   };
+}
+
+/** One of the machine's figures, from the blocks where they are to be read and have it. */
+export function sharedTrack(host: HostRange | null, slots: SlotChart | null, figure: Figure, run: SlotRun | null): Track | null {
+  const isBlocks = figure.blocks === "always" || (figure.blocks === "close" && run !== null);
+  return (slots && isBlocks ? slotTrack(slots, figure, run) : null) ?? (host && hostTrack(host, figure));
 }
 
 /** The most figures one `host.range` answers. */
