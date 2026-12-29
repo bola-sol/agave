@@ -144,8 +144,9 @@ export class Archive {
     return held.ring;
   }
 
-  /** Loads the segment holding `at` through `at`; resolves true once `ringAt(at)` answers. */
-  async ensure(at: number): Promise<boolean> {
+  /** Loads the segment holding `at` through `at`; resolves true once `ringAt(at)` answers.
+   *  Stops at the next block once it is no longer `wanted`. */
+  async ensure(at: number, wanted: () => boolean = () => true): Promise<boolean> {
     if (!this.canFetch()) return false;
     const segment = this.segmentAt(at);
     if (!segment) return false;
@@ -158,6 +159,7 @@ export class Archive {
       const fetched = await held.loading;
       if (fetched === "failed" || this.loaded.get(segment.start) !== held) return false;
       if (fetched === "gone") break;
+      if (!wanted()) return false;
     }
     return held.until !== null && (at <= held.until || held.next >= held.segment.blocks);
   }

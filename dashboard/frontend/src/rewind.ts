@@ -33,6 +33,8 @@ export interface RewindState {
   justPaused: boolean;
   /** A recorded segment is being fetched for the moment shown. */
   loading: boolean;
+  /** Where a `goTo` is headed until the page is there. */
+  going: number | null;
 }
 
 export class Rewind {
@@ -40,7 +42,7 @@ export class Rewind {
   readonly view = new Store();
   readonly ring: Ring;
   readonly archive: Archive;
-  private state: RewindState = { live: true, playing: false, speed: 1, justPaused: false, loading: false };
+  private state: RewindState = { live: true, playing: false, speed: 1, justPaused: false, loading: false, going: null };
   /** The moment shown when not playing, and where playing started from. */
   private position = 0;
   /** `performance.now()` when playing started or last changed speed. */
@@ -89,6 +91,9 @@ export class Rewind {
     if (!this.state.playing) return this.position;
     return this.position + (performance.now() - this.playedAt) * this.state.speed;
   };
+
+  /** The moment shown, or the one a `goTo` is headed for. */
+  headed = (): number => this.state.going ?? (this.state.live ? Date.now() : this.at());
 
   /** Every frame of the feed, recorded before the live store applies it. */
   deliver(envelope: Envelope, chars: number): void {
@@ -148,18 +153,19 @@ export class Rewind {
     if (this.state.playing) this.playedAt = performance.now();
     // A load still running for where the view was no longer matters.
     if (!this.wanted && this.state.loading) this.loadToken += 1;
-    this.set({ justPaused: false, loading: this.wanted ? this.state.loading : false });
+    this.set({ justPaused: false, loading: this.wanted ? this.state.loading : false, going: null });
   }
 
   /** Goes to `at` from wherever the page is. The recording is listed first, as a page that has been
    *  live knows only what it holds itself; a viewer who moves meanwhile is left where they went. */
   async goTo(at: number): Promise<void> {
+    // Set before pausing, so nothing draws the moment of the pause on the way.
+    this.set({ going: at });
     this.pause();
     this.goes += 1;
     const go = this.goes;
-    const from = this.at();
     await this.archive.refresh();
-    if (go !== this.goes || this.state.live || this.state.playing || this.at() !== from) return;
+    if (go !== this.goes || this.state.going === null) return;
     this.seek(at);
     this.settle();
   }
@@ -188,7 +194,7 @@ export class Rewind {
     }
     this.playedAt = performance.now();
     this.timer = setInterval(this.tick, PLAY_TICK_MS);
-    this.set({ playing: true, justPaused: false });
+    this.set({ playing: true, justPaused: false, going: null });
   }
 
   stop(): void {
@@ -215,7 +221,7 @@ export class Rewind {
     this.wanted = false;
     this.bumpOnShow = false;
     this.loadToken += 1;
-    this.set({ live: true, playing: false, justPaused: false, loading: false });
+    this.set({ live: true, playing: false, justPaused: false, loading: false, going: null });
   }
 
   private tick = (): void => {
@@ -308,7 +314,7 @@ export class Rewind {
     this.loadToken += 1;
     const token = this.loadToken;
     this.set({ loading: true });
-    const ok = await this.archive.ensure(target);
+    const ok = await this.archive.ensure(target, () => token === this.loadToken);
     if (token !== this.loadToken) return;
     this.set({ loading: false });
     if (this.state.live || this.state.playing) return;

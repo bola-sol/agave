@@ -22,18 +22,23 @@ import {
   skippedText,
   stepAt,
   valueText,
+  type Aim,
   type ChartWindow,
   type Expandable,
   type Figure,
   type Panel,
   type Track,
 } from "../expand";
-import { clockTime, count, dayText } from "../format";
+import { clockTime, count, whenText } from "../format";
 import { openAddress, plainClick, slotAddress } from "../route";
 import type { SkippedTurn, SkipReport, TopBlock } from "../types";
 import { useExpanded, type Drawn } from "../useExpand";
 import { useRequests, useRewind, useStoreInstance, useStoreValue } from "../useStore";
+import { MomentSlider } from "./MomentSlider";
 import { WriterName } from "./WriterName";
+
+/** How often the recorded span is asked for while a popup is open, as its oldest files age out. */
+const SPAN_EVERY_MS = 600_000;
 
 export function ExpandButton({ title, onExpand }: { title: string; onExpand: () => void }): ReactElement {
   const action = `Expand ${title}`;
@@ -90,6 +95,8 @@ export const ExpandPanel = memo(function ExpandPanel({
   const [chosen, setChosen] = useState<ChartWindow>(opens);
   const { drawn, moving } = useExpanded(panel, chosen);
   const [pick, setPick] = useState<Pick | null>(null);
+  const [aimed, setAimed] = useState<Aim | null>(null);
+  const clock = useRequests().getClockOffset() ?? 0;
   const node = useRef<HTMLDialogElement>(null);
   const pressedOutside = useRef(false);
   const rewind = useRewind();
@@ -114,11 +121,13 @@ export const ExpandPanel = memo(function ExpandPanel({
     };
   }, [onClose]);
 
-  // Listed while live too, so a moment knows whether the page can go back to it. A page opened at
-  // this address has no connection to ask on before the first answer.
+  // Listed while live too, for the slider and for whether the page can go back to a moment. A page
+  // opened at this address has no connection to ask on before the first answer.
   const answered = drawn !== null;
   useEffect(() => {
-    if (answered) void rewind.archive.refresh();
+    void rewind.archive.refresh();
+    const timer = setInterval(() => void rewind.archive.refresh(), SPAN_EVERY_MS);
+    return () => clearInterval(timer);
   }, [rewind, answered]);
 
   const choose = (next: ChartWindow): void => {
@@ -135,9 +144,10 @@ export const ExpandPanel = memo(function ExpandPanel({
       aria-label={title}
       tabIndex={-1}
       onCancel={(event) => {
-        // Escape lets a held moment go first.
+        // Escape lets the slider go first, then a held moment.
         event.preventDefault();
-        if (shown?.held) setPick(null);
+        if (aimed !== null) setAimed(null);
+        else if (shown?.held) setPick(null);
         else onClose();
       }}
       onPointerDown={(event) => {
@@ -150,6 +160,13 @@ export const ExpandPanel = memo(function ExpandPanel({
     >
       <div className="expand-body">
         <div className="expand-head">
+          <MomentSlider
+            covered={drawn ? drawn.to - drawn.from : chosen.millis}
+            step={drawn?.step ?? chosen.step}
+            aimed={aimed}
+            onAim={setAimed}
+            onMoved={() => setPick(null)}
+          />
           <h2 className="card-title">{title}</h2>
           <div className="toggle-group" role="group" aria-label="Window">
             {windows.map((entry) => (
@@ -161,6 +178,11 @@ export const ExpandPanel = memo(function ExpandPanel({
           <button type="button" className="misses-close" onClick={onClose}>
             close
           </button>
+          {aimed !== null && (
+            <p className="expand-aimed" aria-hidden="true">
+              {aimed === "now" ? "live" : whenText(aimed - clock)}
+            </p>
+          )}
         </div>
         {drawn === null ? (
           <p className="expand-waiting" role="status">
@@ -168,7 +190,11 @@ export const ExpandPanel = memo(function ExpandPanel({
           </p>
         ) : (
           <>
-            <Moment panel={panel} pick={shown} drawn={drawn} onRelease={() => setPick(null)} onClose={onClose} />
+            {aimed === null ? (
+              <Moment panel={panel} pick={shown} drawn={drawn} onRelease={() => setPick(null)} onClose={onClose} />
+            ) : (
+              <p className="expand-moment" />
+            )}
             <div className={`expand-tracks${moving ? " is-moving" : ""}`} aria-busy={moving}>
               {[...host, ...slots].map((figure, index) => {
                 const track = drawn.tracks[index];
@@ -243,12 +269,6 @@ function beginsText(what: string, answer: Drawn["host"], drawn: Drawn): string {
   if (answer === null || typeof answer === "string" || answer.held_from === null) return "";
   if (answer.held_from >= drawn.to) return ` ${what} begin after this window, at ${whenText(answer.held_from)}.`;
   return isPartHeld(answer, drawn) ? ` ${what} begin at ${whenText(answer.held_from)}.` : "";
-}
-
-function whenText(millis: number): string {
-  return new Date(millis).toDateString() === new Date().toDateString()
-    ? clockTime(millis)
-    : `${dayText(millis)} ${clockTime(millis)}`;
 }
 
 const latestOf = (values: readonly (number | null)[]): number | null =>

@@ -407,3 +407,35 @@ export function isDue(
   if (last === null || last.to !== to) return true;
   return live && now - last.at >= Math.min(MOST_WAIT, Math.max(LEAST_WAIT, step));
 }
+
+/** Where the slider is aimed; `"now"` follows the clock, and let go there the page is live. */
+export type Aim = number | "now";
+
+/** How far along the slider a moment is, from 0 to 1. */
+export function placed(moment: number, start: number, now: number): number {
+  return now > start ? Math.min(1, Math.max(0, (moment - start) / (now - start))) : 1;
+}
+
+/** A dragged slider's moment, or now within a pixel of its `travel` or a second of the end. */
+export function aimedAt(moment: number, start: number, now: number, travel: number): Aim {
+  const pixel = travel > 0 ? (now - start) / travel : 0;
+  return now - moment <= Math.max(SECOND, pixel) ? "now" : moment;
+}
+
+const KEY_STEPS: Record<string, number> = {
+  ArrowRight: 1,
+  ArrowUp: 1,
+  ArrowLeft: -1,
+  ArrowDown: -1,
+  PageDown: 10,
+  PageUp: -10,
+  Home: -Infinity,
+  End: Infinity,
+};
+
+/** Where a key moves the slider, by the charts' steps; null for a key that does not. */
+export function keyedTo(key: string, at: number, start: number, now: number, step: number): Aim | null {
+  if (!Object.hasOwn(KEY_STEPS, key)) return null;
+  const next = at + KEY_STEPS[key] * step;
+  return next >= now ? "now" : Math.max(start, next);
+}

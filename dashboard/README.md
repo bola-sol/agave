@@ -279,6 +279,7 @@ and the files are deleted as they age out; nothing else in the directory is
 touched. The recorder listens as a page does, so the work done only while
 somebody watches runs all the time. A page reaches further back than its own
 fifteen minutes by fetching the blocks it needs, and restarts show as gaps.
+The slider along the top of an expanded panel moves the page over the same span.
 At startup the dashboard reads the recording back for our blocks, turns,
 waterfalls, costs and fee tables, so the Slots page keeps them across a restart,
 for the leader schedules of past epochs, for every slot's row in the slot
