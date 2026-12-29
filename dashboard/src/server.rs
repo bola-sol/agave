@@ -1824,6 +1824,8 @@ mod tests {
         assert!(reply.contains(r#""id":31"#), "{reply}");
         assert!(reply.contains(r#""mean":[null,null]"#), "{reply}");
         assert!(reply.contains(r#""skips":null"#), "{reply}");
+        // A page from before single slots were sent does not ask for them.
+        assert!(reply.contains(r#""window":null,"each":null"#), "{reply}");
         let reply = ask(r#"{"series":["skipped"],"before":9,"from":1,"to":3,"points":2}"#).await;
         assert!(reply.contains(r#""key":"skipped""#), "{reply}");
         assert!(reply.contains(r#""skips":{"slots":0"#), "{reply}");

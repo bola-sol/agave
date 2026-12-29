@@ -238,7 +238,8 @@ out of the packed history, which holds two days at 200 ms a slot, `host.range` f
 of the once-a-second readings over a window, out of two days kept by the
 second, `slot.chart` for up to five of the packed history's figures over a window,
 a mean, a highest block and its slot per step, with the blocks highest by the
-first of them or the leaders who skipped most, `slot.search` for a page of
+first of them or the leaders who skipped most, and each slot by itself in a
+window of 240 or fewer, `slot.search` for a page of
 the turns in the history that match a leader's name or key, a slot number, this
 validator or a condition on their slots or leaders, down or up from a given
 slot or time, `slot.summary` for the same matches summed up overall and by
