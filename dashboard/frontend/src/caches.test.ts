@@ -144,6 +144,14 @@ describe("clean and shrink", () => {
   });
 });
 
+describe("how long clean and shrink ran", () => {
+  it("is in milliseconds below a second and in seconds from there", () => {
+    expect(cleanLine({ removed: 0, micros: 308 })).toBe("last run took 0.3 ms");
+    expect(shrinkLine({ reclaimed: 1, rewritten: 1_024, micros: 126_077 })).toBe("1.00 KB rewritten, ran 126.1 ms");
+    expect(cleanLine({ removed: 0, micros: 1_000_000 })).toBe("last run took 1.0 s");
+  });
+});
+
 describe("which sections are open", () => {
   beforeEach(() => {
     vi.stubGlobal("window", { localStorage: storage() });
