@@ -1,5 +1,5 @@
 
-import { bytes, count } from "./format";
+import { bytes, count, micros } from "./format";
 import { readStored, writeStored } from "./storage";
 import type { AccountsCache, AccountsClean, AccountsShrink, ProgramCache } from "./types";
 
@@ -62,14 +62,14 @@ export function accountsGloss(accounts: AccountsCache): string[] {
   return line;
 }
 
-function seconds(micros: number): string {
-  return `${(micros / 1e6).toFixed(1)} s`;
+function runTime(us: number): string {
+  return us < 1e6 ? micros(us) : `${(us / 1e6).toFixed(1)} s`;
 }
 
 export function shrinkLine(shrink: AccountsShrink): string {
-  return `${bytes(shrink.rewritten)} rewritten, ran ${seconds(shrink.micros)}`;
+  return `${bytes(shrink.rewritten)} rewritten, ran ${runTime(shrink.micros)}`;
 }
 
 export function cleanLine(clean: AccountsClean): string {
-  return `last run took ${seconds(clean.micros)}`;
+  return `last run took ${runTime(clean.micros)}`;
 }
