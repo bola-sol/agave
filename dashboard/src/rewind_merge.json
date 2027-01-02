@@ -33,7 +33,10 @@
     [1700000000600,"summary","threads_sample",{"timestamp_nanos":3,"threads":[]}],
     [1700000000700,"summary","server_time_nanos",1700000000650000000],
     [1700000000710,"summary","produced_floor",101],
-    [1700000000800,"epoch","new",{"epoch":8,"start_slot":200,"leaders":[],"turns":[]}]
+    [1700000000800,"epoch","new",{"epoch":8,"start_slot":200,"leaders":[],"turns":[]}],
+    [1700000000810,"summary","produced_skip",{"slot":104,"timed":false}],
+    [1700000000820,"summary","produced_skip",{"slot":108,"timed":true}],
+    [1700000000830,"summary","produced_skip",{"slot":104,"timed":true}]
   ],
-  "kept": [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 16, 18, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33]
+  "kept": [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 16, 18, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 35, 36]
 }

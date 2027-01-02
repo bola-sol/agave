@@ -725,12 +725,12 @@ struct HostInput {
 
 fn host_unit(key: SeriesKey) -> &'static str {
     match key {
-        SeriesKey::Cpu | SeriesKey::DiskUsed | SeriesKey::DiskBusy => "pct",
+        SeriesKey::Cpu | SeriesKey::DiskUsed | SeriesKey::DiskBusy | SeriesKey::LedgerBusy => "pct",
         SeriesKey::Load => "load",
         SeriesKey::Memory | SeriesKey::ValidatorMemory => "gib",
         SeriesKey::NetIn | SeriesKey::NetOut => "mbit_per_s",
         SeriesKey::UdpDrops | SeriesKey::Tps | SeriesKey::FailedTps => "per_s",
-        SeriesKey::SlotTime | SeriesKey::FinalityFromLeader => "ms",
+        SeriesKey::SlotTime | SeriesKey::FinalityFromLeader | SeriesKey::LedgerWait => "ms",
         SeriesKey::BehindCluster => "blocks",
     }
 }

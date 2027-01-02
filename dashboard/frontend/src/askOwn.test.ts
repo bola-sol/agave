@@ -228,7 +228,7 @@ describe("readOwnBlocks", () => {
       asked.push(before);
       const older = slots.filter((slot) => before === undefined || slot < before).sort((a, b) => b - a);
       const figures = older.slice(0, 2).map((slot) => row(block(slot, 1, 0)));
-      return Promise.resolve({ figures, turns: [], held: slots.length, floor: 0, next: older.length > 2 ? older[1] : null });
+      return Promise.resolve({ figures, turns: [], skips: [], held: slots.length, floor: 0, next: older.length > 2 ? older[1] : null });
     };
     return { asked, page };
   }

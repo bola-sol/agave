@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { heldAt, type Held } from "./producedPast";
 import { headOf, type TurnHead } from "./producedIndex";
+import { skippedWindow } from "./skips.fixture";
 import type { FigureRow, LeaderTurn, ProducedBlock } from "./types";
 
 function row(slot: number, transactions = 1): FigureRow {
@@ -23,8 +24,10 @@ function turn(first: number, last: number, produced = last - first + 1): LeaderT
 function held(floor = 10): Held {
   const heads = new Map(Array.from({ length: 10 }, (_, at) => [10 + at, headOf(row(10 + at, 9))]));
   const turns = new Map(Array.from({ length: 5 }, (_, at) => [10 + 2 * at, turnHead(10 + 2 * at, 11 + 2 * at)]));
-  return { heads, turns, floor };
+  return { heads, turns, skips: new Map(), floor };
 }
+
+const windows = new Map([8, 12, 20].map((slot) => [slot, skippedWindow(slot)]));
 
 const slots = (map: ReadonlyMap<number, unknown>) => [...map.keys()].sort((a, b) => a - b);
 
@@ -49,6 +52,22 @@ describe("heldAt", () => {
     expect(slots(shown.heads)).toEqual([10, 11, 12, 13]);
     expect(slots(shown.turns)).toEqual([10, 12]);
     expect(heldAt(held(), [], undefined, undefined, null).heads.size).toBe(0);
+  });
+
+  it("shows a skipped window once its turn is listed, whether or not a block landed", () => {
+    const withSkips = { ...held(), skips: windows };
+    const at = (newest: number, turns?: LeaderTurn[]) => heldAt(withSkips, [block(newest)], turns, 10, null);
+    expect(slots(at(16).skips)).toEqual([12]);
+    expect(slots(at(16, [turn(20, 23, 0)]).skips)).toEqual([12, 20]);
+  });
+
+  it("leaves out a window still under way, and the blocks of one judged", () => {
+    const withSkips = { ...held(), skips: windows };
+    const under = heldAt(withSkips, [block(14)], undefined, 10, null);
+    expect(slots(under.skips)).toEqual([]);
+    expect(under.heads.has(14)).toBe(true);
+    const judged = heldAt(withSkips, [block(14), block(16)], undefined, 10, null);
+    expect(slots(judged.heads)).toEqual([10, 11, 16]);
   });
 
   it("keeps to the floor in force then, and says what is no longer held", () => {

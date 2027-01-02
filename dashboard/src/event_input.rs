@@ -841,8 +841,14 @@ impl EventInput {
                 slots.newest_frozen = slots.newest_frozen.max(slot);
             }
             SlotEvent::Discarded { .. } => slots.discarded = slots.discarded.saturating_add(1),
-            SlotEvent::Rooted { slot, bank_id, .. } => {
+            SlotEvent::Rooted {
+                slot,
+                bank_id,
+                timestamp_ns,
+                ..
+            } => {
                 slots.root = slots.root.max(slot);
+                tap.note_root(slot, unix_millis_of(timestamp_ns, monotonic_now, unix_now));
                 rooted.push((slot, bank_id));
             }
         });

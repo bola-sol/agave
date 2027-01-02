@@ -56,6 +56,7 @@ mod gossip_peers;
 mod handoff;
 mod leader_path;
 mod skip_rate;
+mod skips;
 mod slot_clock;
 
 use self::{
@@ -67,6 +68,7 @@ use self::{
     finalization::{FinalizationShare, FinalizationTally},
     handoff::{HandoffNow, HandoffSummary, Handoffs},
     skip_rate::{LeaderSlotCounts, SkipRateWalk},
+    skips::SkippedWindows,
     slot_clock::SlotClock,
 };
 pub use self::{
@@ -685,6 +687,7 @@ pub struct Collector {
     unsettled: Vec<Slot>,
     snapshots: SnapshotTracker,
     snapshots_read_at: Instant,
+    skips: SkippedWindows,
 }
 
 /// The shared failed count until the collector first stores one.
@@ -830,6 +833,7 @@ impl Collector {
             unsettled: Vec::new(),
             snapshots: SnapshotTracker::default(),
             snapshots_read_at: now.checked_sub(SNAPSHOT_READ).unwrap_or(now),
+            skips: SkippedWindows::default(),
         }
     }
 
@@ -903,6 +907,7 @@ impl Collector {
         self.collect_leaders(&root_bank, highest_slot);
         self.collect_slot_levels(&root_bank, &frozen);
         self.store_failed(&working_bank);
+        self.collect_skips(&root_bank);
         self.collect_vote_certs(&root_bank);
         self.collect_earnings(&root_bank);
         self.collect_finalized_paths(&root_bank);
@@ -1756,8 +1761,13 @@ impl Collector {
             |slot| src.is_root(slot),
         );
         self.produced_settled_to = root;
+        let reading = self.refill.is_some();
         let refilled = self.merge_refill(root);
         self.settle_read_back(root_bank);
+        if reading && self.refill.is_none() {
+            self.skips.read_back_from = Some(0);
+        }
+        self.read_back_skips(root_bank);
         let retimed = self.retime(&became_full, &mut changed);
 
         changed.extend(self.slots.promote(
@@ -1765,7 +1775,9 @@ impl Collector {
             SlotLevel::Completed,
             SlotLevel::OptimisticallyConfirmed,
         ));
-        changed.extend(self.settle_slots(root_bank));
+        let settled = self.settle_slots(root_bank);
+        self.skips.note_settled(&settled);
+        changed.extend(settled);
         changed.extend(
             self.slots
                 .promote(finalized, SlotLevel::Rooted, SlotLevel::Finalized),
@@ -1877,6 +1889,7 @@ impl Collector {
             waterfalls,
             costs,
             fees,
+            skips,
             unsettled,
             epochs,
             ..
@@ -1900,6 +1913,12 @@ impl Collector {
             turns.into_values(),
             fees.into_values(),
         );
+        let skips = self
+            .replies
+            .produced
+            .write()
+            .unwrap()
+            .restore_skips(skips.into_values());
         self.metrics_tap
             .restore_slots(waterfalls.into_values(), costs.into_values());
         self.publisher
@@ -1909,7 +1928,7 @@ impl Collector {
                 "dashboard: restored {added} of {read} blocks read back from the rewind log"
             );
         }
-        added > 0
+        added > 0 || skips > 0
     }
 
     /// From the working fork's newest frozen bank, so failures on an abandoned fork drop out.
@@ -4843,5 +4862,67 @@ mod tests {
             .set_root(100, None, None);
         collector.tick();
         assert_eq!(collector.held_from, 32);
+    }
+
+    #[test]
+    fn test_a_window_of_ours_the_chain_passed_over_is_recorded() {
+        let harness = fixture();
+        let mut updates = harness.publisher.subscribe();
+        let mut collector = harness.collector();
+        harness.advance_to(2);
+        collector.tick();
+        harness.advance_to(8);
+        harness.advance_to(9);
+        collector.tick();
+        assert!(collector.replies.produced.read().unwrap().skip(4).is_none());
+
+        harness.bank_forks.write().unwrap().set_root(9, None, None);
+        collector.tick();
+        let store = collector.replies.produced.read().unwrap();
+        let window = store.skip(4).expect("slots 4 to 7 were ours and skipped");
+        assert!(window.slots.iter().all(|slot| slot.skipped));
+        assert!(store.skip(0).is_none(), "begun before the collector did");
+        drop(store);
+        assert!(
+            std::iter::from_fn(|| updates.try_recv().ok())
+                .any(|message| message.contains(r#""key":"produced_skip","#))
+        );
+    }
+
+    #[test]
+    fn test_a_skip_from_before_they_were_recorded_is_read_from_the_chain() {
+        let harness = fixture();
+        harness.advance_to(3);
+        harness.advance_to(12);
+        let mut collector = harness.collector();
+        collector.tick();
+        let (sender, receiver) = crossbeam_channel::bounded(1);
+        collector.refill_from(receiver);
+        let mut turn = crate::produced::tests::turn(4, 7);
+        turn.drained_millis = 1_000_000;
+        sender
+            .send(Refilled {
+                turns: BTreeMap::from([(4, turn)]),
+                ..Refilled::default()
+            })
+            .unwrap();
+        collector.tick();
+        assert!(
+            collector.replies.produced.read().unwrap().skip(4).is_none(),
+            "not judged yet"
+        );
+        harness.bank_forks.write().unwrap().set_root(12, None, None);
+        collector.skips.read_back_from = Some(0);
+        collector.tick();
+        let store = collector.replies.produced.read().unwrap();
+        let window = store.skip(4).expect("the turn produced nothing");
+        assert!(
+            window
+                .slots
+                .iter()
+                .all(|slot| slot.skipped && slot.votes.is_none())
+        );
+        assert!(!window.timed);
+        assert!(window.at_millis.is_some_and(|at| at < 1_000_000));
     }
 }

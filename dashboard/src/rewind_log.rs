@@ -332,9 +332,10 @@ const SLOT_UPDATE: &str = r#"{"topic":"slot","key":"update""#;
 const SLOTS_KEPT: usize = 512;
 
 /// Each replaces what the page holds of one slot.
-const BY_SLOT: [&str; 4] = [
+const BY_SLOT: [&str; 5] = [
     SLOT_UPDATE,
     r#"{"topic":"summary","key":"produced_block""#,
+    r#"{"topic":"summary","key":"produced_skip""#,
     r#"{"topic":"summary","key":"slot_waterfall""#,
     r#"{"topic":"summary","key":"slot_cost""#,
 ];

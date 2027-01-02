@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ProducedIndex, headOf } from "./producedIndex";
+import { skippedWindow, windowSlot } from "./skips.fixture";
 import type { FigureRow, FiguresPage, LeaderTurn, ProducedBlock } from "./types";
 
 function row(slot: number, transactions = 1): FigureRow {
@@ -7,7 +8,7 @@ function row(slot: number, transactions = 1): FigureRow {
 }
 
 function page(slots: number[], next: number | null, floor = 0, held = slots.length): FiguresPage {
-  return { figures: slots.map((slot) => row(slot)), turns: [], held, floor, next };
+  return { figures: slots.map((slot) => row(slot)), turns: [], skips: [], held, floor, next };
 }
 
 function block(slot: number, transactions = 1): ProducedBlock {
@@ -153,13 +154,38 @@ describe("ProducedIndex", () => {
 
   it("lets go of what falls below the floor, and takes nothing below it after", () => {
     const index = new ProducedIndex();
-    index.addPage({ figures: [row(3), row(9)], turns: [[2, 5, 4, 1, null]], held: 2, floor: 0, next: null });
+    index.addPage({ figures: [row(3), row(9)], turns: [[2, 5, 4, 1, null]], skips: [skippedWindow(0), skippedWindow(12)], held: 2, floor: 0, next: null });
     index.setFloor(6);
     expect([...index.heads.keys()]).toEqual([9]);
     expect(index.turns.size).toBe(0);
-    index.mergeLive([block(4)], [turn(2, 5)]);
+    expect([...index.skips.keys()]).toEqual([12]);
+    index.mergeLive([block(4)], [turn(2, 5)], [skippedWindow(4), skippedWindow(16)]);
+    expect([...index.skips.keys()]).toEqual([12, 16]);
     expect(index.heads.has(4)).toBe(false);
     index.setFloor(2);
     expect(index.floor).toBe(6);
+  });
+
+  it("takes back a block whose slot was then skipped, and keeps it out", () => {
+    const index = new ProducedIndex();
+    index.mergeLive([block(8), block(11)], [turn(8, 11)]);
+    const slots = [false, true, true, true].map((skipped) => windowSlot({ skipped }));
+    const window = skippedWindow(8, { slots });
+    index.mergeLive([], [], [window]);
+    expect([...index.heads.keys()]).toEqual([8]);
+    const { revision } = index;
+    index.mergeLive([block(11)], [], [window]);
+    expect([...index.heads.keys()]).toEqual([8]);
+    expect(index.revision).toBe(revision);
+  });
+
+  it("does not put an older live copy of a window back over a page's", () => {
+    const index = new ProducedIndex();
+    const live = skippedWindow(8);
+    index.mergeLive([], [], [live]);
+    const fuller = skippedWindow(8, { disk_busy: { value: 0.97, usual: 0.01 } });
+    index.addPage({ figures: [], turns: [], skips: [fuller], held: 0, floor: 0, next: null });
+    index.mergeLive([], [], [live, skippedWindow(16)]);
+    expect(index.skips.get(8)).toBe(fuller);
   });
 });
