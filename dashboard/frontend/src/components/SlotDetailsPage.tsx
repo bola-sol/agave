@@ -332,6 +332,8 @@ export function SlotDetailsPage({
   }
 
   const isHeld = openRun !== undefined || (open !== null && shown.heads.has(open));
+  // Rewound to before the open slot, whose row goes; the list would be left wherever it was scrolled.
+  const beforeOpen = !isLive && open !== null && !isHeld;
   const held = count(heads.length);
   const scope = filtered
     ? `the ${count(matched.length)} of ${held} blocks ${reading ? "read so far" : "held"} that match`
@@ -357,7 +359,7 @@ export function SlotDetailsPage({
       </div>
       <div className="produced-list" ref={list}>
         <ScrollTop scroller={list} />
-        <TopOnChange of={`${digits}|${since}|${until}|${blockParams(blocks).join("&")}|${skippedOnly}`} scroller={list} />
+        <TopOnChange of={`${digits}|${since}|${until}|${blockParams(blocks).join("&")}|${skippedOnly}|${beforeOpen}`} scroller={list} />
         {keys.length === 0 && <div className="list-empty">{skippedOnly ? "no skipped slot matches." : "no block matches."}</div>}
         <VirtualList
           keys={keys}
