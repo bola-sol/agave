@@ -269,6 +269,7 @@ impl Collector {
             if mark.slot < floor {
                 continue;
             }
+            self.skips.note_votes(&mark);
             let epoch = schedule.get_epoch(mark.slot);
             if self
                 .certificates

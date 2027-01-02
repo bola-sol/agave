@@ -25,6 +25,7 @@ pub mod rewind_log;
 pub mod search;
 pub mod server;
 pub mod service;
+pub mod skips;
 pub mod slot_chart;
 pub mod slots;
 pub mod snapshot;

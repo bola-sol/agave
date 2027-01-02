@@ -1,5 +1,6 @@
 import { HEAD_KEYS, type BlockHead } from "./produced";
-import type { FigureRow, FiguresPage, LeaderTurn, ProducedBlock, TurnHeadRow } from "./types";
+import type { FigureRow, FiguresPage, LeaderTurn, ProducedBlock, SkippedWindow, TurnHeadRow } from "./types";
+import { windowOf } from "./skips";
 
 const TURN_KEYS = ["first", "last", "produced", "drained_millis", "since_millis"] as const satisfies readonly (keyof LeaderTurn)[];
 
@@ -50,6 +51,10 @@ function same<T>(a: T, b: T, keys: readonly (keyof T)[]): boolean {
 export class ProducedIndex {
   readonly heads = new Map<number, BlockHead>();
   readonly turns = new Map<number, TurnHead>();
+  /** By the window's first slot. */
+  readonly skips = new Map<number, SkippedWindow>();
+  /** Live copies already taken, which a later page may have bettered. */
+  private readonly mergedSkips = new WeakSet<SkippedWindow>();
   floor = 0;
   /** The validator's count as of the newest page; `null` before one has come. */
   held: number | null = null;
@@ -137,7 +142,21 @@ export class ProducedIndex {
     return this.top;
   }
 
+  private isSkipped(slot: number): boolean {
+    const window = this.skips.get(windowOf(slot));
+    return window?.slots[slot - window.slot]?.skipped ?? false;
+  }
+
+  /** A block shown before the cluster skipped its slot is taken back: no message removes one. */
+  private holdSkip(window: SkippedWindow): void {
+    this.skips.set(window.slot, window);
+    window.slots.forEach((slot, index) => {
+      if (slot.skipped) this.heads.delete(window.slot + index);
+    });
+  }
+
   private hold(head: BlockHead): void {
+    if (this.isSkipped(head.slot)) return;
     this.heads.set(head.slot, head);
     if (this.top === null || head.slot > this.top) this.top = head.slot;
   }
@@ -150,20 +169,25 @@ export class ProducedIndex {
     for (const row of page.turns) {
       if (row[0] >= this.floor) this.turns.set(row[0], turnHeadOf(row));
     }
+    for (const window of page.skips) if (window.slot >= this.floor) this.holdSkip(window);
     this.held = page.held;
     this.revision += 1;
   }
 
   /** Idempotent: what is already held as sent is left alone. Notes a gap when, after a whole read,
    *  every block sent is newer than the newest held. */
-  mergeLive(blocks: readonly ProducedBlock[], turns: readonly LeaderTurn[]): void {
+  mergeLive(
+    blocks: readonly ProducedBlock[],
+    turns: readonly LeaderTurn[],
+    skips: readonly SkippedWindow[] = [],
+  ): void {
     let changed = false;
     const oldestSent = blocks.reduce((low, block) => Math.min(low, block.slot), Number.POSITIVE_INFINITY);
     if (this.complete && this.top !== null && oldestSent !== Number.POSITIVE_INFINITY && oldestSent > this.top) {
       this.gapFrom = Math.min(this.gapFrom ?? this.top, this.top);
     }
     for (const block of blocks) {
-      if (block.slot < this.floor) continue;
+      if (block.slot < this.floor || this.isSkipped(block.slot)) continue;
       const head = headOfBlock(block);
       const held = this.heads.get(block.slot);
       if (held && same(held, head, HEAD_KEYS)) continue;
@@ -178,6 +202,12 @@ export class ProducedIndex {
       this.turns.set(turn.first, head);
       changed = true;
     }
+    for (const window of skips) {
+      if (window.slot < this.floor || this.mergedSkips.has(window)) continue;
+      this.mergedSkips.add(window);
+      this.holdSkip(window);
+      changed = true;
+    }
     if (changed) this.revision += 1;
   }
 
@@ -188,6 +218,7 @@ export class ProducedIndex {
     for (const slot of this.heads.keys()) if (slot < floor) this.heads.delete(slot);
     if (this.heads.size === 0) this.top = null;
     for (const first of this.turns.keys()) if (first < floor) this.turns.delete(first);
+    for (const first of this.skips.keys()) if (first < floor) this.skips.delete(first);
     this.revision += 1;
   }
 
@@ -195,6 +226,7 @@ export class ProducedIndex {
   reset(): void {
     this.heads.clear();
     this.turns.clear();
+    this.skips.clear();
     this.floor = 0;
     this.held = null;
     this.complete = false;

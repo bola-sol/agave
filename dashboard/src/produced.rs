@@ -5,7 +5,8 @@
 use {
     crate::{
         meters::Static,
-        metrics_tap::{LeaderTiming, Recurrence, SlotCost, SlotWaterfall, StageTimes},
+        metrics_tap::{LeaderTiming, Recurrence, SlotCost, SlotWaterfall, StageTimes, keep_newest},
+        skips::SkippedWindow,
         turns::LeaderTurn,
         versions::TxVersions,
     },
@@ -132,6 +133,9 @@ fn country_from<'de, D: Deserializer<'de>>(
 /// Well past two epochs of the largest stake's slots; a guard for a floor never set.
 pub(crate) const MAX_HELD_BLOCKS: usize = 65_536;
 
+/// A guard, as above, for windows skipped.
+pub(crate) const MAX_HELD_SKIPS: usize = 4_096;
+
 /// The bundle stage reports within a few slots, and the tap keeps its reports about this long.
 const BUNDLE_REACH: usize = 512;
 
@@ -233,6 +237,7 @@ impl From<&LeaderTurn> for TurnHead {
 pub struct FiguresPage {
     pub figures: Vec<BlockFigures>,
     pub turns: Vec<TurnHead>,
+    pub skips: Vec<SkippedWindow>,
     pub held: usize,
     pub floor: Slot,
     pub next: Option<Slot>,
@@ -299,6 +304,8 @@ pub struct ProducedStore {
     changed: BTreeSet<Slot>,
     /// Apart from the blocks, so they stay out of the list and the live feed.
     fees: BTreeMap<Slot, BlockFees>,
+    /// Our windows with a slot skipped, by first slot.
+    skips: BTreeMap<Slot, SkippedWindow>,
     floor: Slot,
 }
 
@@ -343,6 +350,47 @@ impl ProducedStore {
         if self.contains(fees.slot) {
             self.fees.insert(fees.slot, fees);
         }
+    }
+
+    /// Returns whether it differs from what was held.
+    pub fn put_skip(&mut self, window: SkippedWindow) -> bool {
+        if window.slot < self.floor || self.skips.get(&window.slot) == Some(&window) {
+            return false;
+        }
+        self.skips.insert(window.slot, window);
+        keep_newest(&mut self.skips, MAX_HELD_SKIPS);
+        true
+    }
+
+    /// What a restart read back; a window read this run stays.
+    pub fn restore_skips(&mut self, windows: impl IntoIterator<Item = SkippedWindow>) -> usize {
+        let mut added = 0usize;
+        for window in windows {
+            if !self.skips.contains_key(&window.slot) && self.put_skip(window) {
+                added = added.saturating_add(1);
+            }
+        }
+        added
+    }
+
+    pub fn skip(&self, first: Slot) -> Option<&SkippedWindow> {
+        self.skips.get(&first)
+    }
+
+    /// Each turn below `slot` that produced fewer blocks than it had slots: its first slot, last and
+    /// when it drained.
+    pub fn short_turns_below(&self, slot: Slot) -> Vec<(Slot, Slot, u64)> {
+        self.turns
+            .range(..slot)
+            .filter(|(_, turn)| {
+                turn.produced < turn.last.saturating_sub(turn.first).saturating_add(1)
+            })
+            .map(|(_, turn)| (turn.first, turn.last, turn.drained_millis))
+            .collect()
+    }
+
+    pub fn leading(&self, slot: Slot) -> Option<LeaderTiming> {
+        self.blocks.get(&slot)?.leading
     }
 
     /// What a restart read back, none of it marked changed; returns the blocks added. A block held
@@ -404,6 +452,7 @@ impl ProducedStore {
         self.turns = self.turns.split_off(&floor);
         self.changed = self.changed.split_off(&floor);
         self.fees = self.fees.split_off(&floor);
+        self.skips = self.skips.split_off(&floor);
     }
 
     /// Drops the blocks above `after` up to `root` that did not root, and recounts their turns.
@@ -544,19 +593,25 @@ impl ProducedStore {
             .then(|| figures.last().map(|oldest| oldest.0))
             .flatten()
             .filter(|oldest| self.blocks.range(..oldest).next().is_some());
-        let turns = match (figures.last(), figures.first()) {
-            (Some(oldest), Some(newest)) => self
-                .turns
-                .range(..=newest.0)
-                .rev()
-                .take_while(|(_, turn)| turn.last >= oldest.0)
-                .map(|(_, turn)| TurnHead::from(turn))
-                .collect(),
-            _ => Vec::new(),
-        };
+        // To the page's own ends, as a turn skipped whole has no block to fall beside.
+        let from = next.unwrap_or(0);
+        let turns = self
+            .turns
+            .range(..below)
+            .rev()
+            .take_while(|(_, turn)| turn.last >= from)
+            .map(|(_, turn)| TurnHead::from(turn))
+            .collect();
+        let skips = self
+            .skips
+            .range(from.min(below)..below)
+            .rev()
+            .map(|(_, window)| window.clone())
+            .collect();
         FiguresPage {
             figures,
             turns,
+            skips,
             held: self.blocks.len(),
             floor: self.floor,
             next,
@@ -611,6 +666,23 @@ pub(crate) fn sample_block(slot: Slot) -> ProducedBlock {
         execution: None,
         certificate: None,
         leading: None,
+    }
+}
+
+/// A window with nothing read, for tests elsewhere too.
+#[cfg(test)]
+pub(crate) fn sample_skip(slot: Slot) -> SkippedWindow {
+    SkippedWindow {
+        slot,
+        at_millis: None,
+        slot_nanos: 200_000_000,
+        timed: true,
+        catching_up: false,
+        slots: Vec::new(),
+        replayed: None,
+        finalized: None,
+        disk_wait: None,
+        disk_busy: None,
     }
 }
 
@@ -1082,5 +1154,31 @@ pub(crate) mod tests {
         let held = ring.recent_refs(usize::MAX);
         assert_eq!(held[0].bundles, None);
         assert!(held[1].bundles.is_some());
+    }
+
+    #[test]
+    fn test_a_turn_skipped_whole_is_paged_with_no_block_beside_it() {
+        let mut store = ProducedStore::default();
+        store.insert(block(8));
+        store.add_turn(turn(8, 11));
+        store.add_turn(turn(16, 19));
+        store.add_turn(turn(4, 7));
+        for first in [4, 16] {
+            assert!(store.put_skip(sample_skip(first)));
+            assert!(!store.put_skip(sample_skip(first)), "unchanged");
+        }
+        let page = store.figures(None);
+        let turns: Vec<Slot> = page.turns.iter().map(|turn| turn.0).collect();
+        let skips: Vec<Slot> = page.skips.iter().map(|window| window.slot).collect();
+        assert_eq!(turns, [16, 8, 4]);
+        assert_eq!(skips, [16, 4]);
+
+        store.hold_from(8);
+        assert!(store.skip(4).is_none());
+        assert!(!store.put_skip(sample_skip(4)), "below the floor");
+        let mut later = sample_skip(16);
+        later.timed = false;
+        assert_eq!(store.restore_skips([later, sample_skip(20)]), 1);
+        assert!(store.skip(16).unwrap().timed, "this run's stays");
     }
 }

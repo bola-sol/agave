@@ -28,6 +28,7 @@ import type {
   SlotChart,
   SlotCost,
   SlotEntry,
+  SkippedWindow,
   SlotWaterfall,
   ThreadsSample,
   TpsSample,
@@ -496,6 +497,9 @@ export class Store {
       // The whole list comes only on connecting; after that, each block that changed.
       const held = this.get("summary", "produced_blocks") ?? [];
       this.values.set("summary.produced_blocks", withBlock(held, value as ProducedBlock, MAX_PRODUCED_BLOCKS));
+    } else if (topic === "summary" && key === "produced_skip") {
+      const held = this.get("summary", "produced_skips") ?? [];
+      this.values.set("summary.produced_skips", withBlock(held, value as SkippedWindow, MAX_PRODUCED_BLOCKS));
     } else if (topic === "summary" && key === "slot_waterfall") {
       const held = this.get("summary", "slot_waterfalls") ?? [];
       this.values.set("summary.slot_waterfalls", withBlock(held, value as SlotWaterfall, MAX_PRODUCED_BLOCKS));
@@ -514,6 +518,8 @@ export class Store {
       if (waterfalls) this.values.set("summary.slot_waterfalls", waterfalls);
       const costs = above(this.get("summary", "slot_costs"));
       if (costs) this.values.set("summary.slot_costs", costs);
+      const skips = above(this.get("summary", "produced_skips"));
+      if (skips) this.values.set("summary.produced_skips", skips);
       const turns = this.get("summary", "produced_turns")?.filter((turn) => turn.first >= value);
       if (turns) this.values.set("summary.produced_turns", turns);
     } else if (topic === "summary" && key === "tps_sample") {

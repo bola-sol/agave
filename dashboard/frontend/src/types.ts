@@ -1133,10 +1133,44 @@ export type FigureRow = [
 /** First slot, last slot, produced, drained and the previous drain. */
 export type TurnHeadRow = [number, number, number, number, number | null];
 
+/** A figure at a skip beside its median before it. */
+export interface SkipReading {
+  value: number;
+  usual: number | null;
+}
+
+export interface WindowSlot {
+  skipped: boolean;
+  open_millis: number | null;
+  sent_micros: number | null;
+  fast_handover: boolean;
+  parent_switched: boolean;
+  /** Validators in the slot's reward certificates, of those ranked. */
+  votes: { skip: number; notar: number; ranks: number } | null;
+}
+
+/** Four slots of ours in a row with at least one skipped; `slot` is the first. */
+export interface SkippedWindow {
+  slot: number;
+  at_millis: number | null;
+  slot_nanos: number;
+  /** Whether our timings were being reported then. */
+  timed: boolean;
+  catching_up: boolean;
+  slots: WindowSlot[];
+  /** Milliseconds from the first shred of the block before the window. */
+  replayed: SkipReading | null;
+  finalized: SkipReading | null;
+  /** Microseconds. */
+  disk_wait: SkipReading | null;
+  disk_busy: SkipReading | null;
+}
+
 /** A page of the blocks held, newest first; `next` is where the following page starts. */
 export interface FiguresPage {
   figures: FigureRow[];
   turns: TurnHeadRow[];
+  skips: SkippedWindow[];
   held: number;
   floor: number;
   next: number | null;
@@ -1495,6 +1529,8 @@ export interface Published {
     slot_waterfalls: SlotWaterfall[];
     slot_costs: SlotCost[];
     produced_turns: LeaderTurn[];
+    /** The page's own list of the windows sent one by one as `produced_skip`. */
+    produced_skips: SkippedWindow[];
     /** The oldest of our slots the validator holds. */
     produced_floor: number;
     /** Blocks read back from the rewind log after a restart. */

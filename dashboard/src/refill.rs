@@ -7,8 +7,9 @@ use {
         history::{PACKED_SLOTS, ReadBack},
         host_history::{HostHistory, Levels},
         metrics_tap::{SlotCost, SlotWaterfall, keep_newest},
-        produced::{BlockFees, MAX_HELD_BLOCKS, ProducedBlock},
+        produced::{BlockFees, MAX_HELD_BLOCKS, MAX_HELD_SKIPS, ProducedBlock},
         rewind_log::RewindLog,
+        skips::SkippedWindow,
         slots::SlotEntry,
         turns::LeaderTurn,
     },
@@ -34,6 +35,7 @@ pub struct Refilled {
     pub waterfalls: BTreeMap<Slot, SlotWaterfall>,
     pub costs: BTreeMap<Slot, SlotCost>,
     pub fees: BTreeMap<Slot, BlockFees>,
+    pub skips: BTreeMap<Slot, SkippedWindow>,
     /// The host's readings by the second each was recorded in; `None` with none read, and once the
     /// service has taken them.
     pub host: Option<HostHistory>,
@@ -251,6 +253,9 @@ impl Refilled {
             "block_fees" => parse(value).map(|fees: BlockFees| {
                 self.fees.insert(fees.slot, fees);
             }),
+            "produced_skip" => parse(value).map(|window: SkippedWindow| {
+                self.skips.insert(window.slot, window);
+            }),
             _ => return,
         };
         if read.is_none() {
@@ -311,12 +316,14 @@ impl Refilled {
         self.waterfalls = self.waterfalls.split_off(&floor);
         self.costs = self.costs.split_off(&floor);
         self.fees = self.fees.split_off(&floor);
+        self.skips = self.skips.split_off(&floor);
     }
 
     fn finish(&mut self) {
         keep_newest(&mut self.blocks, MAX_HELD_BLOCKS);
         keep_newest(&mut self.waterfalls, MAX_HELD_BLOCKS);
         keep_newest(&mut self.costs, MAX_HELD_BLOCKS);
+        keep_newest(&mut self.skips, MAX_HELD_SKIPS);
         let blocks = &self.blocks;
         self.fees.retain(|slot, _| blocks.contains_key(slot));
         for text in std::mem::take(&mut self.epoch_texts).into_values() {
@@ -615,7 +622,22 @@ mod tests {
             publisher.publish_update(TOPIC_SUMMARY, "block_fees", 10, &fees(10));
             // A block not held keeps no fees.
             publisher.publish_update(TOPIC_SUMMARY, "block_fees", 11, &fees(11));
+            let mut skip = crate::produced::sample_skip(12);
+            publisher.publish_update(TOPIC_SUMMARY, "produced_skip", 12, &skip);
+            skip.slots = vec![crate::skips::WindowSlot {
+                skipped: true,
+                sent_micros: Some(388_000),
+                ..Default::default()
+            }];
+            skip.disk_wait = Some(crate::skips::Reading {
+                value: 244_000.0,
+                usual: None,
+            });
+            publisher.publish_update(TOPIC_SUMMARY, "produced_skip", 12, &skip);
         });
+        let skip = &refilled.skips[&12];
+        assert_eq!(skip.slots[0].sent_micros, Some(388_000));
+        assert_eq!(skip.disk_wait.map(|wait| wait.value), Some(244_000.0));
         assert_eq!(slots(&refilled.waterfalls), [10]);
         assert_eq!(slots(&refilled.turns), [8]);
         assert_eq!(slots(&refilled.fees), [10]);

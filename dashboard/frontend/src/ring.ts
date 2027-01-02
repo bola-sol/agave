@@ -24,6 +24,7 @@ const WHOLE = new Set([
   "summary.network_history",
   "summary.threads_history",
   "summary.produced_block",
+  "summary.produced_skip",
   "summary.slot_waterfall",
   "summary.slot_cost",
   "summary.produced_floor",

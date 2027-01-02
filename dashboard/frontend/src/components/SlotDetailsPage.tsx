@@ -62,8 +62,10 @@ import { Section } from "./TpuPathCard";
 import { turnOf, turnRangeLabel, turnRangeShortLabel, turnSections, turnSpanLabel } from "../turns";
 import { ProducedIndex, type TurnHead } from "../producedIndex";
 import { heldAt, type Shown } from "../producedPast";
+import { runHas, runMatches, skipRuns, type SkipRun } from "../skips";
 import type { Store } from "../store";
 import { ScrollTop } from "./ScrollTop";
+import { SkippedRow } from "./SkippedRow";
 import { VirtualList } from "./VirtualList";
 
 /** Guessed before a row is measured: a closed row and its gap. */
@@ -90,6 +92,7 @@ export function SlotDetailsPage({
   // The index follows the validator as it is now, whichever moment the page shows.
   const live = requests.get("summary", "produced_blocks");
   const liveTurns = requests.get("summary", "produced_turns");
+  const liveSkips = requests.get("summary", "produced_skips");
   const floor = requests.get("summary", "produced_floor");
   const refilled = requests.get("summary", "produced_refilled");
   const pastBlocks = isLive ? undefined : store.get("summary", "produced_blocks");
@@ -131,8 +134,8 @@ export function SlotDetailsPage({
   // Idempotent, so safe in a memo: the index only takes what differs.
   useMemo(() => {
     if (floor !== undefined) index.setFloor(floor);
-    index.mergeLive(live ?? [], liveTurns ?? []);
-  }, [index, floor, live, liveTurns]);
+    index.mergeLive(live ?? [], liveTurns ?? [], liveSkips);
+  }, [index, floor, live, liveTurns, liveSkips]);
   // One refresh at a time; each effect runs again when the one before it ends.
   const complete = index.complete;
   const busy = index.reading;
@@ -155,7 +158,7 @@ export function SlotDetailsPage({
   const shown: Shown = useMemo(
     () =>
       isLive
-        ? { heads: index.heads, turns: index.turns, missingBefore: null }
+        ? { heads: index.heads, turns: index.turns, skips: index.skips, missingBefore: null }
         : heldAt(index, pastBlocks, pastTurns, pastFloor, tipAt),
     [index, revision, isLive, pastBlocks, pastTurns, pastFloor, tipAt],
   );
@@ -176,13 +179,27 @@ export function SlotDetailsPage({
     [slotCounts],
   );
   const turnBySlot = useMemo(() => turnOf(shown.turns.values()), [shown]);
+  const runs = useMemo(() => skipRuns(shown.skips.values()), [shown]);
+  const numberOnly = digits !== "" && !hasRange(range) && blocks.length === 0;
+  // A skipped slot has no figures to sort or filter by, only its number.
+  const listedRuns = useMemo(() => {
+    if (sort || (filtered && !numberOnly)) return new Map<number, SkipRun>();
+    const listed = numberOnly ? runs.filter((run) => runMatches(run, digits)) : runs;
+    return new Map(listed.map((run) => [run.key, run]));
+  }, [runs, sort, filtered, numberOnly, digits]);
   const keys = useMemo(
     () =>
       sort
         ? sortBlocks(matched, sort.key, sort.dir, rates).map((head) => head.slot)
-        : matched.map((head) => head.slot).sort((a, b) => b - a),
-    [matched, sort, rates],
+        : [...matched.map((head) => head.slot), ...listedRuns.keys()].sort((a, b) => b - a),
+    [matched, listedRuns, sort, rates],
   );
+  // A link can name any slot of a run, whose row is keyed by its newest.
+  const openRun = useMemo(
+    () => (open === null ? undefined : runs.find((run) => runHas(run, open))),
+    [runs, open],
+  );
+  const openKey = openRun?.key ?? open;
   const position = useMemo(() => new Map(keys.map((slot, at) => [slot, at])), [keys]);
 
   // Memoised: the page redraws on every store tick, and a whole epoch of heads is walked.
@@ -231,8 +248,9 @@ export function SlotDetailsPage({
     return (
       (turnDivider ? 1 : 0) +
       (epochDivider ? 2 : 0) +
-      (open === slot ? 4 : 0) +
-      (turnDivider && turn && openTurn === turn.first ? 8 : 0)
+      (openKey === slot ? 4 : 0) +
+      (turnDivider && turn && openTurn === turn.first ? 8 : 0) +
+      (listedRuns.has(slot) ? 16 : 0)
     );
   };
 
@@ -243,8 +261,9 @@ export function SlotDetailsPage({
   };
 
   const renderRow = (slot: number) => {
+    const run = listedRuns.get(slot);
     const head = shown.heads.get(slot);
-    if (!head) return null;
+    if (!head && !run) return null;
     const { blockEpoch, epochDivider, turn, turnDivider } = shape(slot);
     return (
       <>
@@ -264,20 +283,32 @@ export function SlotDetailsPage({
             onToggle={() => setOpenTurn(openTurn === turn.first ? null : turn.first)}
           />
         )}
-        <BlockRow
-          head={head}
-          epoch={blockEpoch}
-          rates={rates}
-          inTurn={turn !== undefined}
-          open={open === slot}
-          onToggle={() => onSlot(open === slot ? null : slot)}
-        />
+        {run ? (
+          <SkippedRow
+            run={run}
+            epoch={blockEpoch}
+            inTurn={turn !== undefined}
+            open={openKey === slot}
+            onToggle={() => onSlot(openKey === slot ? null : slot)}
+          />
+        ) : (
+          head && (
+            <BlockRow
+              head={head}
+              epoch={blockEpoch}
+              rates={rates}
+              inTurn={turn !== undefined}
+              open={openKey === slot}
+              onToggle={() => onSlot(openKey === slot ? null : slot)}
+            />
+          )
+        )}
       </>
     );
   };
 
   const reading = !index.complete && !index.failed;
-  if (heads.length === 0) {
+  if (heads.length === 0 && runs.length === 0) {
     return (
       <section className="slot-details">
         <div className="list-empty">
@@ -291,9 +322,10 @@ export function SlotDetailsPage({
     );
   }
 
+  const isHeld = openRun !== undefined || (open !== null && shown.heads.has(open));
   const held = count(heads.length);
   const scope = filtered
-    ? `the ${count(keys.length)} of ${held} blocks ${reading ? "read so far" : "held"} that match`
+    ? `the ${count(matched.length)} of ${held} blocks ${reading ? "read so far" : "held"} that match`
     : reading
       ? `the ${held} blocks read so far`
       : `the ${held} blocks held${epochs === null ? "" : `, ${epochs}`}`;
@@ -324,13 +356,13 @@ export function SlotDetailsPage({
           fallback={ROW_HEIGHT_GUESS}
           render={renderRow}
           scroller={list}
-          reveal={open}
+          reveal={openKey}
         />
       </div>
       <div className="card-footnote">
-        {open !== null && !shown.heads.has(open) && !reading && <>Slot {count(open)} is not among the blocks held. </>}
-        {filtered && `${count(keys.length)} of ${held} blocks match. `}
-        {open !== null && shown.heads.has(open) && !position.has(open) && `Slot ${count(open)} is open but does not match. `}
+        {open !== null && !isHeld && !reading && <>Slot {count(open)} is not among the blocks held. </>}
+        {filtered && `${count(matched.length)} of ${held} blocks match. `}
+        {openKey !== null && isHeld && !position.has(openKey) && `Slot ${count(openKey)} is open but does not match. `}
         {reading && index.held !== null && `Reading back ${held} of ${count(index.held)}. `}
         {index.failed && "The validator stopped answering before every block was read. "}
         {shown.missingBefore !== null && `${missingText(epochOf(epoch, shown.missingBefore), shown.missingBefore)} `}

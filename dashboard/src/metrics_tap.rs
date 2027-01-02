@@ -156,6 +156,9 @@ const VOTE_ACCOUNT: &str = "address";
 /// Under alpenglow, the block creation loop's report on one of our leader slots.
 const LEADER_START: &str = "slot-metrics";
 
+/// Sent as replay roots a block, which under alpenglow follows its finalization.
+const ROOT_SET: &str = "bank-forks_set_root";
+
 const LEADER_BANK: &str = "leader-slot-start-to-cleared-elapsed-ms";
 
 const BROADCAST_TRANSMIT: &str = "broadcast-transmit-shreds-stats";
@@ -180,6 +183,9 @@ const PENDING_SLOTS: usize = 500;
 
 /// Well past two epochs of the largest stake's slots; a guard for a floor never set.
 const MAX_HELD_SLOTS: usize = 65_536;
+
+/// Past the slots a skip's usual is taken over, and the minute it is read again for.
+const ROOTS_KEPT: usize = 4096;
 
 const WORKER_TIMINGS: usize = 2048;
 
@@ -289,6 +295,9 @@ pub struct MetricsTap {
     vote_timings: Mutex<BTreeMap<Slot, StageTimes>>,
 
     vote_arrivals: Mutex<VoteArrivals>,
+
+    /// When each root was set here, in unix milliseconds.
+    roots: Mutex<BTreeMap<Slot, u64>>,
 
     leader_timings: Mutex<BTreeMap<Slot, LeaderTiming>>,
 
@@ -1079,6 +1088,11 @@ impl MetricsTap {
             SCHEDULER_SLOT_TIMING if scheduler_source(point) == SchedulerSource::Scheduler => {
                 self.remember_leader_timing(point)
             }
+            ROOT_SET => {
+                if let Some(slot) = number_named(point, SLOT) {
+                    self.note_root(slot, timestamp());
+                }
+            }
             SHRED_FULL => self.remember_fill(point),
             BUNDLE_SLOT_STATS => self.remember_bundles(point),
             WORKER_TIMING => self.remember_worker_timing(point, timestamp()),
@@ -1789,6 +1803,19 @@ impl MetricsTap {
         }
         sum.workers = workers.len() as u64;
         Some(sum)
+    }
+
+    pub(crate) fn note_root(&self, slot: Slot, at_millis: u64) {
+        let mut roots = locked(&self.roots);
+        roots.entry(slot).or_insert(at_millis);
+        keep_newest(&mut roots, ROOTS_KEPT);
+    }
+
+    /// When the first root at or above `slot` was set, `None` where the roots held begin above it.
+    pub fn rooted_at(&self, slot: Slot) -> Option<u64> {
+        let roots = locked(&self.roots);
+        roots.range(..=slot).next_back()?;
+        roots.range(slot..).next().map(|(_, at)| *at)
     }
 
     pub fn leader_timing(&self, slot: Slot) -> Option<LeaderTiming> {
@@ -4384,5 +4411,23 @@ mod tests {
         assert_eq!(a.since(&b).push[1], 6);
         assert_eq!(a.since(&b).rejected[3], 0, "saturates rather than wrapping");
         assert_eq!(a.plus(&b).push[1], 14);
+    }
+
+    #[test]
+    fn test_a_slot_is_rooted_with_the_first_root_at_or_above_it() {
+        let tap = MetricsTap::default();
+        assert_eq!(tap.rooted_at(5), None);
+        for (slot, at) in [(5, 100), (8, 200), (8, 900)] {
+            tap.note_root(slot, at);
+        }
+        assert_eq!(tap.rooted_at(4), None, "held only from above it");
+        assert_eq!(tap.rooted_at(5), Some(100));
+        assert_eq!(tap.rooted_at(6), Some(200));
+        assert_eq!(tap.rooted_at(9), None);
+
+        let mut point = DataPoint::new(ROOT_SET);
+        point.add_field_i64("slot", 9);
+        tap.observe_point(&point);
+        assert!(tap.rooted_at(9).is_some());
     }
 }

@@ -4144,6 +4144,218 @@ body {
   }
 }
 
+/* ---- skipped slots ---- */
+
+.skip-words {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  white-space: nowrap;
+}
+
+.skip-words b {
+  font-weight: 500;
+  color: var(--bad);
+}
+
+.produced-block.is-skipped .produced-head {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.skip-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.skip-line {
+  display: grid;
+  grid-template-columns: 7.5em 5em minmax(80px, 1fr) 5em 6.5em;
+  align-items: center;
+  column-gap: 16px;
+  white-space: nowrap;
+}
+
+.skip-slot,
+.skip-open,
+.skip-sent {
+  font-family: var(--mono);
+}
+
+.skip-open,
+.skip-sent,
+.skip-outcome {
+  text-align: right;
+}
+
+.skip-line.is-head {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.skip-line.is-head > * {
+  font-family: var(--sans);
+}
+
+.skip-axis {
+  position: relative;
+}
+
+.skip-axis-mark {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.skip-line .is-none {
+  color: var(--text-faint);
+}
+
+.skip-sent.is-out,
+.skip-outcome.is-out,
+.skip-figure .is-out {
+  color: var(--bad);
+}
+
+.skip-track {
+  position: relative;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--panel-raised);
+}
+
+.skip-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 2px;
+  background: var(--path-3);
+}
+
+.skip-bar.is-out {
+  background: var(--bad);
+}
+
+.skip-mark {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--text);
+}
+
+.skip-open-word {
+  display: none;
+}
+
+.skip-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 14px 20px;
+}
+
+.skip-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.skip-figure b {
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.skip-usual {
+  color: var(--text-faint);
+}
+
+.skip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.skip-actions button {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.skip-actions button:hover {
+  background: var(--panel-raised);
+}
+
+/* Each slot's bar takes a line of its own under its figures. */
+@media (max-width: 700px) {
+  .skip-line {
+    grid-template-columns: minmax(0, 1fr) 4.6em 6.2em;
+    gap: 4px 10px;
+  }
+
+  .skip-line:not(:last-child):not(.is-head) {
+    margin-bottom: 5px;
+  }
+
+  .skip-slot,
+  .skip-sent,
+  .skip-outcome {
+    grid-row: 1;
+  }
+
+  .skip-track,
+  .skip-axis {
+    grid-column: 1 / 3;
+    grid-row: 2;
+  }
+
+  .skip-open {
+    grid-column: 3;
+    grid-row: 2;
+    font-size: 12px;
+  }
+
+  .skip-open-word {
+    display: inline;
+  }
+
+  .skip-axis-name,
+  .skip-line.is-head .skip-open {
+    display: none;
+  }
+
+  .skip-axis {
+    min-height: 1.4em;
+  }
+
+  .skip-figures {
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 14px;
+  }
+}
+
+/* The state is said by the drawer's chart and figures. */
+@media (max-width: 359px) {
+  .skip-words span {
+    display: none;
+  }
+}
+
 /* ---- fee payers ---- */
 
 /* Folded, a row like the averages above it: no rule of its own on top, theirs below. */

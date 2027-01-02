@@ -1,11 +1,12 @@
 import type { BlockHead } from "./produced";
 import { headOfBlock, headOfTurn, type TurnHead } from "./producedIndex";
-import type { LeaderTurn, ProducedBlock } from "./types";
+import type { LeaderTurn, ProducedBlock, SkippedWindow } from "./types";
 
-/** What the block list shows: its heads by slot and its turns by first slot. */
+/** What the block list shows: its heads by slot, and its turns and skipped windows by first slot. */
 export interface Shown {
   heads: ReadonlyMap<number, BlockHead>;
   turns: ReadonlyMap<number, TurnHead>;
+  skips: ReadonlyMap<number, SkippedWindow>;
   /** The oldest slot still held where the list at the moment shown reached further back; else null. */
   missingBefore: number | null;
 }
@@ -14,6 +15,7 @@ export interface Shown {
 export interface Held {
   heads: ReadonlyMap<number, BlockHead>;
   turns: ReadonlyMap<number, TurnHead>;
+  skips: ReadonlyMap<number, SkippedWindow>;
   floor: number;
 }
 
@@ -47,5 +49,17 @@ export function heldAt(
   }
   for (const turn of recordedTurns ?? []) if (turn.first >= low) turns.set(turn.first, headOfTurn(turn));
 
-  return { heads, turns, missingBefore: floorAt !== undefined && floorAt < held.floor ? held.floor : null };
+  // A turn is recorded once it has drained, so a window skipped whole shows with its turn.
+  let reached = newest;
+  for (const turn of recordedTurns ?? []) reached = Math.max(reached, turn.last);
+  const skips = new Map<number, SkippedWindow>();
+  for (const [first, window] of held.skips) {
+    if (first < low || first + window.slots.length - 1 > reached) continue;
+    skips.set(first, window);
+    window.slots.forEach((slot, index) => {
+      if (slot.skipped) heads.delete(first + index);
+    });
+  }
+
+  return { heads, turns, skips, missingBefore: floorAt !== undefined && floorAt < held.floor ? held.floor : null };
 }

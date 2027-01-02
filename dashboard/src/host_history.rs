@@ -30,7 +30,7 @@ const MAX_RECORDED_QUIET_MILLIS: u64 = 660_000;
 /// Readings drift a few milliseconds past the second, so a line this close is the next reading.
 const HALF_SECOND_MILLIS: u64 = 500;
 
-const SERIES: usize = 14;
+const SERIES: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +61,10 @@ pub enum SeriesKey {
     FinalityFromLeader,
     /// Blocks on the cluster's chain yet to be replayed.
     BehindCluster,
+    /// Microseconds an operation on the ledger's disk waited.
+    LedgerWait,
+    /// Share of the time the ledger's disk was busy, nought to one.
+    LedgerBusy,
 }
 
 /// What one reading of the host adds; `None` where the reading lacks the figure.
@@ -72,6 +76,9 @@ pub struct HostReading {
     pub validator_memory: Option<f64>,
     pub disk_used: Option<f64>,
     pub disk_busy: Option<f64>,
+    /// In microseconds.
+    pub ledger_wait: Option<f64>,
+    pub ledger_busy: Option<f64>,
 }
 
 /// Published only as they change, so each stands until the next and is read with the host, once a
@@ -100,6 +107,23 @@ fn highest(values: impl Iterator<Item = f64>) -> Option<f64> {
     })
 }
 
+const LEDGER_ROLE: &str = "ledger";
+
+/// The ledger's devices, each as its wait in microseconds and its busy share.
+fn ledger_load<'a>(
+    devices: impl Iterator<Item = (&'a [String], Option<f64>, f64)> + Clone,
+) -> (Option<f64>, Option<f64>) {
+    let ledger = devices.filter(|(roles, ..)| roles.iter().any(|role| role == LEDGER_ROLE));
+    (
+        highest(
+            ledger
+                .clone()
+                .filter_map(|(_, wait, _)| wait.map(|millis| millis * 1_000.0)),
+        ),
+        highest(ledger.map(|(.., busy)| busy)),
+    )
+}
+
 fn used_share(total: u64, available: u64) -> Option<f64> {
     (total > 0).then(|| total.saturating_sub(available) as f64 / total as f64)
 }
@@ -110,6 +134,11 @@ fn in_use(total: u64, free: u64, reclaimable: u64) -> f64 {
 
 impl From<&Host> for HostReading {
     fn from(host: &Host) -> Self {
+        let (ledger_wait, ledger_busy) = ledger_load(
+            host.devices
+                .iter()
+                .map(|device| (device.roles.as_slice(), device.wait_ms, device.busy)),
+        );
         Self {
             cpu: host.cpu.map(|cpu| cpu.busy),
             load: Some(host.load_one),
@@ -125,6 +154,8 @@ impl From<&Host> for HostReading {
                     .filter_map(|filesystem| used_share(filesystem.total, filesystem.available)),
             ),
             disk_busy: highest(host.devices.iter().map(|device| device.busy)),
+            ledger_wait,
+            ledger_busy,
         }
     }
 }
@@ -157,10 +188,19 @@ struct RecordedFilesystem {
 #[derive(Debug, Deserialize)]
 struct RecordedDevice {
     busy: f64,
+    #[serde(default)]
+    roles: Vec<String>,
+    #[serde(default)]
+    wait_ms: Option<f64>,
 }
 
 impl From<RecordedHost> for HostReading {
     fn from(host: RecordedHost) -> Self {
+        let (ledger_wait, ledger_busy) = ledger_load(
+            host.devices
+                .iter()
+                .map(|device| (device.roles.as_slice(), device.wait_ms, device.busy)),
+        );
         Self {
             cpu: host.cpu.map(|cpu| cpu.busy),
             load: host.load_one,
@@ -177,6 +217,8 @@ impl From<RecordedHost> for HostReading {
                     .filter_map(|filesystem| used_share(filesystem.total, filesystem.available)),
             ),
             disk_busy: highest(host.devices.iter().map(|device| device.busy)),
+            ledger_wait,
+            ledger_busy,
         }
     }
 }
@@ -335,6 +377,8 @@ impl HostHistory {
         self.add(at_ms, SeriesKey::ValidatorMemory, reading.validator_memory);
         self.add(at_ms, SeriesKey::DiskUsed, reading.disk_used);
         self.add(at_ms, SeriesKey::DiskBusy, reading.disk_busy);
+        self.add(at_ms, SeriesKey::LedgerWait, reading.ledger_wait);
+        self.add(at_ms, SeriesKey::LedgerBusy, reading.ledger_busy);
     }
 
     pub fn note_network(&mut self, at_ms: u64, network: &Network) {
@@ -566,6 +610,19 @@ impl HostHistory {
         }
     }
 
+    /// One series' readings in the seconds from `from` to `to`, in unix milliseconds.
+    pub fn readings(&self, key: SeriesKey, from: u64, to: u64) -> impl Iterator<Item = f64> + '_ {
+        let oldest = self.oldest();
+        (Self::second(from).max(oldest)..=Self::second(to).min(self.newest)).filter_map(
+            move |second| {
+                let place = Self::place(second);
+                let held = u64::from(*self.stamps.get(place)?) == second;
+                let value = *self.values.get(key as usize)?.get(place)?;
+                (held && !value.is_nan()).then_some(f64::from(value))
+            },
+        )
+    }
+
     /// One step's mean and highest reading over `count` seconds from `start`, two days at most.
     fn point(&self, column: &[f32], start: u64, count: u64) -> (Option<f32>, Option<f32>) {
         let oldest = self.oldest();
@@ -714,8 +771,32 @@ mod tests {
                 validator_memory: Some(240_000.0),
                 disk_used: Some(0.61),
                 disk_busy: Some(0.71),
+                ..HostReading::default()
             }
         );
+    }
+
+    #[test]
+    fn test_the_ledgers_disk_is_read_apart_from_the_busiest() {
+        let mut host = host();
+        let mut ledger = host.devices[0].clone();
+        ledger.roles = vec!["ledger".to_string()];
+        ledger.busy = 0.2;
+        ledger.wait_ms = Some(1.5);
+        host.devices.push(ledger);
+        let reading = HostReading::from(&host);
+        assert_eq!(reading.disk_busy, Some(0.71));
+        assert_eq!(reading.ledger_busy, Some(0.2));
+        assert_eq!(reading.ledger_wait, Some(1_500.0));
+        let recorded: RecordedHost =
+            serde_json::from_str(&serde_json::to_string(&host).unwrap()).unwrap();
+        assert_eq!(HostReading::from(recorded), reading);
+
+        let mut history = HostHistory::new();
+        history.note_host(T, &reading);
+        history.note_host(T + 2_000, &reading);
+        let read = |from, to| history.readings(SeriesKey::LedgerWait, from, to).count();
+        assert_eq!((read(T, T + 2_000), read(T + 1_000, T + 1_999)), (2, 0));
     }
 
     #[test]
@@ -1352,6 +1433,6 @@ mod tests {
             ]
         );
         assert!(serde_json::from_str::<Vec<SeriesKey>>(r#"["swap"]"#).is_err());
-        assert_eq!(SeriesKey::BehindCluster as usize, SERIES.saturating_sub(1));
+        assert_eq!(SeriesKey::LedgerBusy as usize, SERIES.saturating_sub(1));
     }
 }
