@@ -16,6 +16,7 @@ import {
 } from "../blockSyntax";
 import { useNarrow } from "../narrow";
 import { rangeLabel } from "../scheduleConditions";
+import { ONLY_LABELS } from "../scheduleFilters";
 import { SyntaxSearch, type Pill } from "./ScheduleTools";
 
 function digitsIn(text: string): string {
@@ -32,7 +33,7 @@ export function BlockSearchBox({
   offered: BlockOffered;
   onSearch: (next: BlockSearch) => void;
 }): ReactElement {
-  const { query, since, until, blocks } = search;
+  const { query, since, until, blocks, only } = search;
   const phone = useNarrow();
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState(query);
@@ -71,7 +72,11 @@ export function BlockSearchBox({
   };
   // A picked condition's value opens to type over.
   const pickRow = (row: BlockBrowseRow): void => {
-    if (row.action.kind !== "condition") return;
+    if (row.action.kind === "type") return;
+    if (row.action.kind === "only") {
+      onSearch(withBlockFilters(search, [row.action]));
+      return;
+    }
     const { key, op } = row.action.condition;
     const next = withBlockFilters(search, [row.action]);
     onSearch(next);
@@ -85,6 +90,9 @@ export function BlockSearchBox({
     ...(range
       ? [{ kind: "plain", key: "range", label: range, onRemove: () => onSearch({ ...search, since: "", until: "" }) } as const]
       : []),
+    ...only.map(
+      (held): Pill => ({ kind: "plain", key: held, label: ONLY_LABELS[held], onRemove: () => onSearch({ ...search, only: [] }) }),
+    ),
     ...blocks.map(
       (condition, at): Pill => ({
         kind: "condition",
@@ -115,7 +123,7 @@ export function BlockSearchBox({
       ? "Filter or search…"
       : phone
         ? "Search or filter: fill<50"
-        : "Search or filter: slot number, txs<100, fill>80, earned>0.01, duration>240";
+        : "Search or filter: slot number, txs<100, fill>80, earned>0.01, duration>240, is:skipped";
 
   return (
     <div className="produced-search">
@@ -138,7 +146,7 @@ export function BlockSearchBox({
         onClear={() => {
           editPill(null);
           setText("");
-          onSearch({ query: "", since: "", until: "", blocks: [] });
+          onSearch({ query: "", since: "", until: "", blocks: [], only: [] });
         }}
       />
       {(error || editingOpen) && (

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type ReactElement, type RefObject } from "react";
-import { blockMatches, blockParams, slotDigits, type BlockOffered, type BlockSearch } from "../blockSyntax";
+import { blockMatches, blockParams,
+  runMatches, slotDigits, type BlockOffered, type BlockSearch } from "../blockSyntax";
 import { blockStamp, blockTime, bytes, count, micros, percent, shortKey, sol, units } from "../format";
 import {
   blockSummary,
@@ -62,7 +63,7 @@ import { Section } from "./TpuPathCard";
 import { turnOf, turnRangeLabel, turnRangeShortLabel, turnSections, turnSpanLabel } from "../turns";
 import { ProducedIndex, type TurnHead } from "../producedIndex";
 import { heldAt, type Shown } from "../producedPast";
-import { runHas, runMatches, skipRuns, type SkipRun } from "../skips";
+import { runHas, skipRuns, type SkipRun } from "../skips";
 import type { Store } from "../store";
 import { ScrollTop } from "./ScrollTop";
 import { SkippedRow } from "./SkippedRow";
@@ -104,7 +105,7 @@ export function SlotDetailsPage({
   const feePayers = store.get("summary", "fee_payers") ?? null;
   const connection = store.getConnection();
   const [openTurn, setOpenTurn] = useState<number | null>(null);
-  const [sort, setSort] = useState<{ key: SortKey; dir: SortDir } | null>(null);
+  const [chosenSort, setSort] = useState<{ key: SortKey; dir: SortDir } | null>(null);
   const [index] = useState(() => new ProducedIndex());
   const [, setPages] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -163,14 +164,22 @@ export function SlotDetailsPage({
     [index, revision, isLive, pastBlocks, pastTurns, pastFloor, tipAt],
   );
   const heads = useMemo(() => [...shown.heads.values()], [shown]);
-  const { query, since, until, blocks } = search;
+  const { query, since, until, blocks, only } = search;
+  const skippedOnly = only.includes("skipped");
+  // Skipped slots have nothing to sort by.
+  const sort = skippedOnly ? null : chosenSort;
   const digits = slotDigits(query);
   const epochKey = epoch ? `${epoch.epoch}:${epoch.start_slot}:${epoch.slots_in_epoch}` : "";
   const range = useMemo(() => rangeBounds(since, until, epoch, Date.now()), [since, until, epochKey]);
-  const filtered = digits !== "" || hasRange(range) || blocks.length > 0;
+  const filtered = digits !== "" || hasRange(range) || blocks.length > 0 || skippedOnly;
   const matched = useMemo(
-    () => (filtered ? heads.filter((head) => blockMatches(head, digits, range, blocks, rates)) : heads),
-    [heads, filtered, digits, range, blocks, rates],
+    () =>
+      skippedOnly
+        ? []
+        : filtered
+          ? heads.filter((head) => blockMatches(head, digits, range, blocks, rates))
+          : heads,
+    [heads, skippedOnly, filtered, digits, range, blocks, rates],
   );
   const summary = useMemo(() => blockSummary(matched, rates), [matched, rates]);
   const totals = useMemo(() => epochTotals(heads, (slot) => epochOf(epoch, slot), rates), [heads, epoch, rates]);
@@ -180,13 +189,13 @@ export function SlotDetailsPage({
   );
   const turnBySlot = useMemo(() => turnOf(shown.turns.values()), [shown]);
   const runs = useMemo(() => skipRuns(shown.skips.values()), [shown]);
-  const numberOnly = digits !== "" && !hasRange(range) && blocks.length === 0;
-  // A skipped slot has no figures to sort or filter by, only its number.
+  // Without the filter for them, only a search by number keeps them in.
+  const withRuns = !filtered || (blocks.length === 0 && (skippedOnly || (digits !== "" && !hasRange(range))));
   const listedRuns = useMemo(() => {
-    if (sort || (filtered && !numberOnly)) return new Map<number, SkipRun>();
-    const listed = numberOnly ? runs.filter((run) => runMatches(run, digits)) : runs;
+    if (sort || !withRuns) return new Map<number, SkipRun>();
+    const listed = filtered ? runs.filter((run) => runMatches(run, digits, range)) : runs;
     return new Map(listed.map((run) => [run.key, run]));
-  }, [runs, sort, filtered, numberOnly, digits]);
+  }, [runs, sort, filtered, withRuns, digits, range]);
   const keys = useMemo(
     () =>
       sort
@@ -348,8 +357,8 @@ export function SlotDetailsPage({
       </div>
       <div className="produced-list" ref={list}>
         <ScrollTop scroller={list} />
-        <TopOnChange of={`${digits}|${since}|${until}|${blockParams(blocks).join("&")}`} scroller={list} />
-        {keys.length === 0 && <div className="list-empty">no block matches.</div>}
+        <TopOnChange of={`${digits}|${since}|${until}|${blockParams(blocks).join("&")}|${skippedOnly}`} scroller={list} />
+        {keys.length === 0 && <div className="list-empty">{skippedOnly ? "no skipped slot matches." : "no block matches."}</div>}
         <VirtualList
           keys={keys}
           sizeClass={sizeClass}
@@ -361,7 +370,9 @@ export function SlotDetailsPage({
       </div>
       <div className="card-footnote">
         {open !== null && !isHeld && !reading && <>Slot {count(open)} is not among the blocks held. </>}
-        {filtered && `${count(matched.length)} of ${held} blocks match. `}
+        {skippedOnly
+          ? `${skippedLabel(listedRuns.values())} `
+          : filtered && `${count(matched.length)} of ${held} blocks match. `}
         {openKey !== null && isHeld && !position.has(openKey) && `Slot ${count(openKey)} is open but does not match. `}
         {reading && index.held !== null && `Reading back ${held} of ${count(index.held)}. `}
         {index.failed && "The validator stopped answering before every block was read. "}
@@ -374,6 +385,12 @@ export function SlotDetailsPage({
       </div>
     </section>
   );
+}
+
+function skippedLabel(runs: Iterable<SkipRun>): string {
+  let slots = 0;
+  for (const run of runs) slots += run.last - run.first + 1;
+  return `${count(slots)} skipped ${slots === 1 ? "slot" : "slots"} listed.`;
 }
 
 /** Takes a list to its top when `of` changes; drawn before the list, whose own scrolling follows. */

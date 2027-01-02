@@ -25,7 +25,7 @@ export interface Route {
   ours: boolean;
   /** The schedule's jump, as typed. */
   from: string;
-  /** The schedule's filters. */
+  /** The schedule's filters, of which the slot page takes "skipped". */
   only: readonly Only[];
   /** The schedule's or the slot page's range, each end as typed. */
   since: string;
@@ -80,7 +80,7 @@ export function readRoute(address: string): Route {
     query: searched ? text("q") : "",
     ours: page === "schedule" && raw("ours") !== null,
     from: page === "schedule" ? text("from") : "",
-    only: page === "schedule" ? readOnly(text("only")) : [],
+    only: searched ? readOnly(text("only")).filter((only) => page === "schedule" || only === "skipped") : [],
     since: searched ? text("since") : "",
     until: searched ? text("until") : "",
     where: page === "schedule" ? [...decodeConditions(text("where")), ...readConditionParams(params)] : [],
@@ -101,7 +101,7 @@ export function routeAddress(route: Route): string {
     case "slots":
       return withSearch(
         route.slot === null ? "/slots" : `/slots/${route.slot}`,
-        { q: route.query, since: route.since, until: route.until },
+        { q: route.query, only: route.only.join(","), since: route.since, until: route.until },
         blockParams(route.blocks),
       );
     case "schedule":

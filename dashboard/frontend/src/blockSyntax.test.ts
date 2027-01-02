@@ -8,6 +8,7 @@ import {
   nextBlockOp,
   readBlockParams,
   readBlockSearch,
+  runMatches,
   slotDigits,
   withBlockFilters,
   withBlockValue,
@@ -18,10 +19,12 @@ import {
 import { percent, sol } from "./format";
 import { earnedOf, type BlockHead } from "./produced";
 import { NO_RANGE, rangeBounds } from "./scheduleConditions";
+import { skipRuns } from "./skips";
+import { skippedWindow } from "./skips.fixture";
 import type { EpochInfo, TipRates } from "./types";
 
 const now = new Date(2026, 11, 10, 12, 0).getTime();
-const NONE: BlockSearch = { query: "", since: "", until: "", blocks: [] };
+const NONE: BlockSearch = { query: "", since: "", until: "", blocks: [], only: [] };
 const offered: BlockOffered = {
   epochs: [
     [1100, 128],
@@ -108,6 +111,7 @@ describe("withBlockFilters", () => {
       query: "826",
       since: "1",
       until: "",
+      only: [],
       blocks: [
         { key: "txs", op: "gt", value: 7 },
         { key: "txs", op: "lt", value: 9 },
@@ -164,6 +168,35 @@ describe("blockMatches", () => {
   });
 });
 
+describe("is:skipped", () => {
+  const inserts = (before: string): string[] => blockSuggest(before, offered).map((suggestion) => suggestion.insert);
+
+  it("reads alone and beside a range, and takes nothing else", () => {
+    const { filters, errors } = read("is:skipped epoch:1100");
+    expect(errors).toEqual([]);
+    expect(withBlockFilters(NONE, filters)).toEqual({ ...NONE, only: ["skipped"], since: "epoch 1100", until: "epoch 1100" });
+    for (const text of ["is:slow", "-is:skipped", "is>skipped", "is:"]) expect(read(text).errors).toHaveLength(1);
+  });
+
+  it("is offered for its key, its value and what it means", () => {
+    expect(inserts("is")).toEqual(["is:"]);
+    expect(inserts("is:")).toEqual(["is:skipped"]);
+    expect(inserts("skip")).toEqual(["is:skipped"]);
+    expect(inserts("missed")).toEqual(["is:skipped"]);
+  });
+
+  it("finds a run by any of its slots, inside the range", () => {
+    const at_millis = new Date(2026, 11, 10, 9, 30).getTime();
+    const [run] = skipRuns([skippedWindow(475_300_000, { at_millis })]);
+    if (!run) throw new Error("no run");
+    const inside = (digits: string, since = "", until = ""): boolean =>
+      runMatches(run, digits, rangeBounds(since, until, undefined, now));
+    expect([inside(""), inside("300003"), inside("300004")]).toEqual([true, true, false]);
+    expect([inside("", "475,300,003"), inside("", "475,300,004")]).toEqual([true, false]);
+    expect([inside("", "08:00", "09:30"), inside("", "08:00", "09:29")]).toEqual([true, false]);
+  });
+});
+
 describe("pills", () => {
   const condition: BlockCondition = { key: "earned", op: "gt", value: 0.01 };
 
@@ -209,6 +242,7 @@ describe("blockBrowse", () => {
       "fill>80",
       "earned>0.01",
       "duration>240",
+      "is:skipped",
       "slot:475301000..",
       "time:08:00..09:30",
       "epoch:1100",

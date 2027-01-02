@@ -94,9 +94,11 @@ export function skipState({ window, first, last }: SkipRun): SkipState | null {
 /** Whether any of the window's slots got far enough for the chart to show. */
 export const hasChart = (window: SkippedWindow): boolean => window.slots.some(opened);
 
-/** When the run's first slot was due, in unix milliseconds. */
-export const runAt = ({ window, first }: SkipRun): number | null =>
-  window.at_millis === null ? null : window.at_millis + (first - window.slot) * slotMillis(window);
+/** When a slot of the window was due, in unix milliseconds. */
+export const slotAt = (window: SkippedWindow, slot: number): number | null =>
+  window.at_millis === null ? null : window.at_millis + (slot - window.slot) * slotMillis(window);
+
+export const runAt = ({ window, first }: SkipRun): number | null => slotAt(window, first);
 
 const over = (reading: SkipReading | null, ratio: number, margin: number): boolean =>
   reading !== null &&
@@ -110,12 +112,6 @@ export const waitIsOut = (reading: SkipReading | null): boolean => over(reading,
 export const busyIsOut = (reading: SkipReading | null): boolean => over(reading, 1, 0.25);
 
 export const runHas = (run: SkipRun, slot: number): boolean => slot >= run.first && slot <= run.last;
-
-/** Whether a searched number is part of any of the run's slots. */
-export function runMatches(run: SkipRun, digits: string): boolean {
-  for (let slot = run.first; slot <= run.last; slot += 1) if (String(slot).includes(digits)) return true;
-  return false;
-}
 
 /** A search of the log for the window and the block before it. */
 export function logSearch(window: SkippedWindow): string {
