@@ -82,6 +82,7 @@ describe("readRoute", () => {
       ],
     });
     expect(readRoute(`/schedule?${search}`).blocks).toEqual([]);
+    expect(readRoute("/slots?only=skipped,slow").only).toEqual(["skipped"]);
     expect(readRoute(`/schedule?${search}`).where).toEqual([{ field: "duration", op: "gt", value: 400, values: [] }]);
   });
 
@@ -103,6 +104,7 @@ describe("routeAddress", () => {
       { ...HOME, page: "slots", slot: 12 },
       { ...HOME, page: "slots", slot: 12, query: "1 2" },
       { ...HOME, page: "slots", query: "9+1" },
+      { ...HOME, page: "slots", only: ["skipped"], since: "epoch 1099" },
       {
         ...HOME,
         page: "slots",

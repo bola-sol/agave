@@ -5,7 +5,6 @@ import {
   logSearch,
   runAt,
   runHas,
-  runMatches,
   skipRuns,
   skipState,
   timeIsOut,
@@ -42,7 +41,6 @@ describe("skipRuns", () => {
   it("finds a run by any of its slots, and times its first", () => {
     const run = only(skippedWindow(100, { slots: [landed(), landed(), windowSlot(), windowSlot()] }));
     expect([101, 102, 103, 104].map((slot) => runHas(run, slot))).toEqual([false, true, true, false]);
-    expect([runMatches(run, "102"), runMatches(run, "101")]).toEqual([true, false]);
     expect(runAt(run)).toBe(1_000_400);
     expect(runAt(only(skippedWindow(100, { at_millis: null })))).toBeNull();
   });

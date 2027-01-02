@@ -28,6 +28,8 @@ import {
   type TypeAction,
   type TypedExpression,
 } from "./scheduleSyntax";
+import { ONLY_TITLES, type Only } from "./scheduleFilters";
+import { slotAt, type SkipRun } from "./skips";
 import type { TipRates } from "./types";
 
 const UNITS = /\s*(ms|sol|txns?|%)$/i;
@@ -63,6 +65,8 @@ const RANGES: readonly { name: RangeName; example: string; what: string }[] = [
   { name: "epoch", example: "", what: "one epoch, or several" },
 ];
 
+const SKIPPED_WHAT = "only our slots that were skipped";
+
 /** Other names a key is typed by. */
 const ALIASES: Readonly<Record<string, NumberName>> = { tx: "txs", txns: "txs", transactions: "txs", full: "fill" };
 
@@ -81,6 +85,7 @@ const SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   blocktime: ["duration"],
   slottime: ["duration"],
   date: ["time"],
+  missed: ["is:skipped"],
 };
 
 export interface BlockCondition {
@@ -96,9 +101,13 @@ export interface BlockSearch {
   since: string;
   until: string;
   blocks: readonly BlockCondition[];
+  /** Holds "skipped" for only the slots skipped, the one of the schedule's that applies here. */
+  only: readonly Only[];
 }
 
-export type BlockFiltered = { kind: "condition"; condition: BlockCondition } | RangeFilter;
+type OnlySkipped = { kind: "only"; only: "skipped" };
+
+export type BlockFiltered = { kind: "condition"; condition: BlockCondition } | OnlySkipped | RangeFilter;
 
 /** What the blocks held offer to filter on. */
 export interface BlockOffered {
@@ -138,9 +147,17 @@ function readNumber({ name, op, not }: TypedExpression, text: string): BlockFilt
   return [{ kind: "condition", condition: { key: key.name, op: compare, value } }];
 }
 
+const ONLY_SKIPPED: OnlySkipped = { kind: "only", only: "skipped" };
+
+function readTyped(typed: TypedExpression, text: string): BlockFiltered[] | string {
+  if (typed.name.toLowerCase() !== "is") return readNumber(typed, text);
+  const fits = !typed.not && (typed.op === ":" || typed.op === "=") && text.toLowerCase() === "skipped";
+  return fits ? [ONLY_SKIPPED] : "is takes only skipped, as is:skipped.";
+}
+
 /** Reads the box: expressions become filters, the rest is for `slotDigits`. */
 export function readBlockSearch(text: string, now: number): BlockRead {
-  return readExpressions<BlockFiltered>(text, readNumber, (name) => {
+  return readExpressions<BlockFiltered>(text, readTyped, (name) => {
     const range = RANGES.find((key) => key.name === name.toLowerCase());
     if (!range) return null;
     const epochs = range.name === "epoch";
@@ -153,11 +170,15 @@ export function readBlockSearch(text: string, now: number): BlockRead {
 
 /** A search with filters added: a condition replaces any on the same key and comparison, and a range the one held. */
 export function withBlockFilters(search: BlockSearch, filters: readonly BlockFiltered[]): BlockSearch {
-  let { since, until } = search;
+  let { since, until, only } = search;
   const blocks = [...search.blocks];
   for (const filter of filters) {
     if (filter.kind === "range") {
       ({ since, until } = filter);
+      continue;
+    }
+    if (filter.kind === "only") {
+      only = [filter.only];
       continue;
     }
     const { key, op } = filter.condition;
@@ -165,7 +186,7 @@ export function withBlockFilters(search: BlockSearch, filters: readonly BlockFil
     if (at === -1) blocks.push(filter.condition);
     else blocks[at] = filter.condition;
   }
-  return { ...search, since, until, blocks };
+  return { ...search, since, until, blocks, only };
 }
 
 /** In the key's unit, rounded as the row shows it, so a filter agrees with what it shows. */
@@ -182,13 +203,21 @@ function figure(key: NumberName, head: BlockHead, rates: TipRates | undefined): 
   }
 }
 
-/** Whether a block lies inside the range; one with no time lies outside any bound by time. */
-function headInRange(range: RangeBounds, head: BlockHead): boolean {
+/** Whether a slot lies inside the range; one with no time lies outside any bound by time. */
+function slotInRange(range: RangeBounds, slot: number, millis: number | null): boolean {
   const timed = range.from_millis !== null || range.to_millis !== null;
-  if (timed && head.slot_time_millis === null) return false;
+  if (timed && millis === null) return false;
   // To the second, as the row shows it.
-  const time = head.slot_time_millis === null ? null : Math.floor(head.slot_time_millis / 1000) * 1000;
-  return inRange(range, { slot: head.slot, time_millis: time });
+  return inRange(range, { slot, time_millis: millis === null ? null : Math.floor(millis / 1000) * 1000 });
+}
+
+/** Whether any slot of a skipped run holds `digits` and lies inside the range. */
+export function runMatches({ first, last, window }: SkipRun, digits: string, range: RangeBounds): boolean {
+  for (let slot = first; slot <= last; slot += 1) {
+    const millis = slotAt(window, slot);
+    if (String(slot).includes(digits) && slotInRange(range, slot, millis)) return true;
+  }
+  return false;
 }
 
 /** Whether a block meets the whole search; `digits` are any its slot number holds. */
@@ -201,7 +230,7 @@ export function blockMatches(
 ): boolean {
   return (
     (digits === "" || String(head.slot).includes(digits)) &&
-    headInRange(range, head) &&
+    slotInRange(range, head.slot, head.slot_time_millis) &&
     conditions.every((condition) => compared(condition.op, figure(condition.key, head, rates), condition.value))
   );
 }
@@ -261,9 +290,11 @@ export function blockSuggest(before: string, offered: BlockOffered): Suggestion[
     const lower = word.toLowerCase();
     const keys = [
       ...NUMBERS.filter((key) => key.name.startsWith(lower)).flatMap((key) => [numberRow(key, ">"), numberRow(key, "<")]),
+      ...("is".startsWith(lower) ? [{ insert: "is:", ghost: "skipped", what: SKIPPED_WHAT }] : []),
       ...RANGES.filter((key) => key.name.startsWith(lower)).map(rangeRow),
     ];
-    return suggestWord("", lower, keys, [], SYNONYMS, (name) => {
+    const skipped = { key: "is", value: "skipped", what: SKIPPED_WHAT, finds: (typed: string) => "skipped".startsWith(typed) };
+    return suggestWord("", lower, keys, [skipped], SYNONYMS, (name) => {
       const key = NUMBERS.find((held) => held.name === name);
       if (key) return numberRow(key, key.op);
       const range = RANGES.find((held) => held.name === name);
@@ -272,16 +303,21 @@ export function blockSuggest(before: string, offered: BlockOffered): Suggestion[
   }
   // One epoch at a time: a range of them is typed with "..".
   if (word.includes(",")) return [];
-  return suggestValues(word, (name) =>
-    name.toLowerCase() === "epoch"
-      ? offered.epochs.map(([epoch, blocks]) => [String(epoch), `${count(blocks)} ${blocks === 1 ? "block" : "blocks"}`])
-      : null,
-  );
+  return suggestValues(word, (name) => {
+    switch (name.toLowerCase()) {
+      case "is":
+        return [["skipped", ONLY_TITLES.skipped]];
+      case "epoch":
+        return offered.epochs.map(([epoch, blocks]) => [String(epoch), `${count(blocks)} ${blocks === 1 ? "block" : "blocks"}`]);
+      default:
+        return null;
+    }
+  });
 }
 
 export interface BlockBrowseRow extends SearchRow {
   group: BlockGroup;
-  action: Extract<BlockFiltered, { kind: "condition" }> | TypeAction;
+  action: Exclude<BlockFiltered, RangeFilter> | TypeAction;
 }
 
 /** Every expression the box takes, offered when nothing is typed. */
@@ -296,7 +332,7 @@ export function blockBrowse(offered: BlockOffered): BlockBrowseRow[] {
     const text = `${key.name}:${rangeExample(key.name, offered)}`;
     return { group: "range", syntax: text, what: key.what, action: { kind: "type", text, from: key.name.length + 1 } };
   });
-  return [...numbers, ...ranges];
+  return [...numbers, { group: "block", syntax: "is:skipped", what: SKIPPED_WHAT, action: ONLY_SKIPPED }, ...ranges];
 }
 
 /** In the address: `duration=over-400`, as the schedule writes its own. */

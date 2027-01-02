@@ -62,7 +62,7 @@ export function App(): ReactElement {
         {page === "slots" && (
           <SlotDetailsPage
             slot={route.slot}
-            search={{ query: route.query, since: route.since, until: route.until, blocks: route.blocks }}
+            search={{ query: route.query, since: route.since, until: route.until, blocks: route.blocks, only: route.only }}
             onSlot={(slot) => go({ ...route, slot }, true)}
             onSearch={(next) => go({ ...route, ...next }, true)}
           />
